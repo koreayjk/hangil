@@ -1,0 +1,597 @@
+-- ============================================================
+-- rls_test_editor.sql — Supabase SQL Editor 에 통째로 붙여 넣고 Run (자동 생성 파일, 직접 고치지 말 것)
+-- 결과 읽는 법:
+--   "✅ 권한 테스트 61개 모두 통과" 오류가 나오면 성공 (일부러 오류를 내서 전부 되돌림 → DB 변경 없음)
+--   "FAIL: ..." 오류가 나오면 그 항목이 실패한 것 (역시 전부 되돌려짐)
+-- ============================================================
+-- ============================================================
+-- tests/rls_test.sql — 권한 테스트 (전부 트랜잭션 안에서 실행 후 ROLLBACK → DB에 아무것도 남지 않음)
+-- 사용법: psql ... -v ON_ERROR_STOP=1 -f tests/rls_test.sql   (01_schema.sql 을 \i 로 같이 불러옴)
+--   대표 / 재무 / 일반 직원 / 승인 대기 / 비로그인 다섯 경우를 확인합니다.
+-- ============================================================
+begin;
+-- ============================================================
+-- 01_schema.sql — 한길 관리 프로그램 기본 스키마
+-- 실행 위치: 한길 전용 Supabase 프로젝트 (public 스키마)
+-- 상태: 미적용 (대표 승인 후 적용)
+--
+--  1) 직원(members) + 가입 → 대표 승인
+--  2) 고객사 · 외주업체 (재사용 목록)
+--  3) 프로젝트(수주 건) + 외주 건            → 승인된 직원 모두
+--  4) 금액 테이블(수주액·입금·외주비·지급)    → 대표·재무만
+--     ※ RLS 는 "행" 단위라 칸만 숨길 수 없어서 금액은 별도 테이블로 분리
+--  5) 계산 뷰: 미수금 · 외주 미지급 · 마진    → 대표·재무만
+--  6) 휴지통: 프로젝트 휴지통 이동·복구·영구삭제는 대표만
+--  7) 비로그인(anon)은 아무것도 읽거나 쓸 수 없음
+--
+-- 통화: 외주비·지급은 그 프로젝트의 통화와 같은 통화로 기록합니다.
+-- ============================================================
+
+-- 0) 설정 (대표 이메일) ---------------------------------------
+create table if not exists public.app_config (
+  id          boolean primary key default true check (id),
+  owner_email text
+);
+insert into public.app_config(id) values (true) on conflict do nothing;
+
+-- 1) 직원 ----------------------------------------------------
+create table if not exists public.members (
+  id          uuid primary key references auth.users(id) on delete cascade,
+  email       text,
+  name        text,
+  role        text not null default 'staff'   check (role in ('owner','finance','staff')),
+  status      text not null default 'pending' check (status in ('pending','approved','rejected')),
+  created_at  timestamptz not null default now(),
+  approved_at timestamptz,
+  approved_by uuid
+);
+
+-- 판별 함수 (SECURITY DEFINER → members 정책의 무한 재귀 방지)
+create or replace function public.is_approved() returns boolean
+  language sql security definer stable set search_path = public as $$
+  select exists(select 1 from public.members where id = auth.uid() and status = 'approved');
+$$;
+create or replace function public.is_owner() returns boolean
+  language sql security definer stable set search_path = public as $$
+  select exists(select 1 from public.members where id = auth.uid() and status = 'approved' and role = 'owner');
+$$;
+create or replace function public.is_finance() returns boolean
+  language sql security definer stable set search_path = public as $$
+  select exists(select 1 from public.members where id = auth.uid() and status = 'approved' and role in ('owner','finance'));
+$$;
+
+-- 가입 시 대기 상태로 자동 등록. app_config.owner_email 과 같으면 (대표가 아직 없을 때만) 대표로 승인
+create or replace function public.handle_new_user() returns trigger
+  language plpgsql security definer set search_path = public as $$
+declare is_boss boolean;
+begin
+  select lower(new.email) = lower(c.owner_email)
+         and not exists(select 1 from public.members where role = 'owner')
+    into is_boss from public.app_config c where c.id;
+  insert into public.members(id, email, name, role, status, approved_at)
+  values (new.id, new.email, nullif(btrim(new.raw_user_meta_data->>'name'),''),
+          case when coalesce(is_boss,false) then 'owner' else 'staff' end,
+          case when coalesce(is_boss,false) then 'approved' else 'pending' end,
+          case when coalesce(is_boss,false) then now() end)
+  on conflict (id) do nothing;
+  return new;
+end $$;
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created after insert on auth.users
+  for each row execute function public.handle_new_user();
+
+-- 직원 행 수정 검사: 본인 권한·상태는 못 바꿈(대표가 실수로 자기를 잠그는 것 방지), 이메일·id 고정
+create or replace function public.members_guard() returns trigger
+  language plpgsql set search_path = public as $$
+begin
+  if new.id <> old.id or new.email is distinct from old.email then
+    raise exception '직원 id·이메일은 바꿀 수 없습니다.' using errcode = '42501';
+  end if;
+  if old.id = auth.uid() and (new.role <> old.role or new.status <> old.status) then
+    raise exception '본인의 권한·상태는 바꿀 수 없습니다.' using errcode = '42501';
+  end if;
+  if new.status = 'approved' and old.status <> 'approved' then
+    new.approved_at := now(); new.approved_by := auth.uid();
+  end if;
+  return new;
+end $$;
+drop trigger if exists members_guard on public.members;
+create trigger members_guard before update on public.members
+  for each row execute function public.members_guard();
+
+-- 본인 이름 변경 (권한 칸은 건드리지 않음)
+create or replace function public.set_my_name(p_name text) returns void
+  language sql security definer set search_path = public as $$
+  update public.members set name = nullif(btrim(p_name),'') where id = auth.uid();
+$$;
+
+alter table public.members enable row level security;
+drop policy if exists mem_read   on public.members;
+drop policy if exists mem_update on public.members;
+create policy mem_read on public.members for select to authenticated
+  using (id = auth.uid() or public.is_owner() or (public.is_approved() and status = 'approved'));
+create policy mem_update on public.members for update to authenticated
+  using (public.is_owner()) with check (public.is_owner());
+-- insert 는 트리거(definer)가, 삭제는 하지 않음(거절 상태로 관리)
+
+-- 2) 고객사 · 외주업체 ---------------------------------------
+create table if not exists public.clients (
+  id            bigint generated always as identity primary key,
+  name          text not null,
+  contact_name  text,
+  contact_phone text,
+  contact_email text,
+  memo          text,
+  created_at    timestamptz not null default now()
+);
+create unique index if not exists clients_name_key on public.clients (lower(btrim(name)));
+
+create table if not exists public.vendors (
+  id            bigint generated always as identity primary key,
+  name          text not null,
+  contact_name  text,
+  contact_phone text,
+  contact_email text,
+  memo          text,
+  created_at    timestamptz not null default now()
+);
+create unique index if not exists vendors_name_key on public.vendors (lower(btrim(name)));
+
+-- 정산 계좌 메모는 대표·재무만
+create table if not exists public.vendor_accounts (
+  vendor_id  bigint primary key references public.vendors(id) on delete cascade,
+  bank_memo  text,
+  updated_at timestamptz not null default now()
+);
+
+-- 3) 프로젝트 · 외주 ------------------------------------------
+create table if not exists public.projects (
+  id                   bigint generated always as identity primary key,
+  client_id            bigint references public.clients(id) on delete restrict,
+  client_contact_name  text,
+  client_contact_phone text,
+  title                text not null,
+  work_type            text,
+  manager_id           uuid references public.members(id) on delete set null,
+  status               text not null default '수주'
+                       check (status in ('수주','진행','검수','완료','보류','취소')),
+  ordered_on           date not null default current_date,   -- 수주일
+  start_date           date,
+  due_date             date,
+  done_on              date,
+  hold_reason          text,
+  memo                 text,
+  created_at           timestamptz not null default now(),
+  created_by           uuid default auth.uid(),
+  updated_at           timestamptz not null default now(),
+  deleted_at           timestamptz,
+  deleted_by           uuid
+);
+create index if not exists projects_client_idx  on public.projects(client_id);
+create index if not exists projects_manager_idx on public.projects(manager_id);
+
+create table if not exists public.outsourcings (
+  id                   bigint generated always as identity primary key,
+  project_id           bigint not null references public.projects(id) on delete cascade,
+  vendor_id            bigint not null references public.vendors(id) on delete restrict,
+  vendor_contact_name  text,
+  vendor_contact_phone text,
+  task                 text,          -- 업무 내용
+  due_date             date,
+  memo                 text,
+  created_at           timestamptz not null default now(),
+  created_by           uuid default auth.uid()
+);
+create index if not exists outsourcings_project_idx on public.outsourcings(project_id);
+create index if not exists outsourcings_vendor_idx  on public.outsourcings(vendor_id);
+
+-- 4) 금액 (대표·재무 전용) ------------------------------------
+create table if not exists public.project_money (
+  project_id bigint primary key references public.projects(id) on delete cascade,
+  amount     numeric not null default 0 check (amount >= 0),     -- 수주액
+  currency   text not null default 'KRW' check (currency in ('KRW','USD','JPY','EUR')),
+  updated_at timestamptz not null default now(),
+  updated_by uuid default auth.uid()
+);
+
+create table if not exists public.project_payments (               -- 입금 기록
+  id         bigint generated always as identity primary key,
+  project_id bigint not null references public.projects(id) on delete cascade,
+  kind       text not null default '잔금' check (kind in ('계약금','중도금','잔금','환불','기타')),
+  amount     numeric not null check (amount > 0),                 -- 환불도 양수로 입력, 계산 시 차감
+  paid_on    date not null default current_date,
+  method     text,
+  memo       text,
+  created_at timestamptz not null default now(),
+  created_by uuid default auth.uid()
+);
+create index if not exists project_payments_project_idx on public.project_payments(project_id);
+
+create table if not exists public.outsourcing_money (
+  outsourcing_id bigint primary key references public.outsourcings(id) on delete cascade,
+  cost           numeric not null default 0 check (cost >= 0),    -- 외주비 (프로젝트 통화)
+  updated_at     timestamptz not null default now(),
+  updated_by     uuid default auth.uid()
+);
+
+create table if not exists public.outsourcing_payments (           -- 외주 지급 기록
+  id             bigint generated always as identity primary key,
+  outsourcing_id bigint not null references public.outsourcings(id) on delete cascade,
+  amount         numeric not null check (amount > 0),
+  paid_on        date not null default current_date,
+  method         text,
+  memo           text,
+  created_at     timestamptz not null default now(),
+  created_by     uuid default auth.uid()
+);
+create index if not exists outsourcing_payments_os_idx on public.outsourcing_payments(outsourcing_id);
+
+-- 5) 저장 검사 트리거 ------------------------------------------
+create or replace function public.touch_updated() returns trigger
+  language plpgsql set search_path = public as $$
+begin
+  new.updated_at := now();
+  new.updated_by := auth.uid();
+  return new;
+end $$;
+drop trigger if exists project_money_touch on public.project_money;
+create trigger project_money_touch before update on public.project_money
+  for each row execute function public.touch_updated();
+drop trigger if exists outsourcing_money_touch on public.outsourcing_money;
+create trigger outsourcing_money_touch before update on public.outsourcing_money
+  for each row execute function public.touch_updated();
+
+create or replace function public.vendor_accounts_touch() returns trigger
+  language plpgsql set search_path = public as $$
+begin new.updated_at := now(); return new; end $$;
+drop trigger if exists vendor_accounts_touch on public.vendor_accounts;
+create trigger vendor_accounts_touch before update on public.vendor_accounts
+  for each row execute function public.vendor_accounts_touch();
+
+create or replace function public.projects_guard() returns trigger
+  language plpgsql set search_path = public as $$
+begin
+  if tg_op = 'INSERT' then
+    new.created_at := now();
+    new.created_by := auth.uid();
+    new.updated_at := now();
+    new.deleted_at := null; new.deleted_by := null;
+  else
+    if new.deleted_at is distinct from old.deleted_at then
+      if not public.is_owner() and auth.uid() is not null then
+        raise exception '휴지통 이동·복구는 대표만 할 수 있습니다.' using errcode = '42501';
+      end if;
+      new.deleted_by := case when new.deleted_at is null then null else auth.uid() end;
+    else
+      new.deleted_by := old.deleted_by;
+    end if;
+    new.created_at := old.created_at;
+    new.created_by := old.created_by;
+    new.updated_at := now();
+  end if;
+  if new.status = '완료' and new.done_on is null then new.done_on := current_date; end if;
+  if new.status <> '완료' and tg_op = 'UPDATE' and old.status = '완료' then new.done_on := null; end if;
+  return new;
+end $$;
+drop trigger if exists projects_guard on public.projects;
+create trigger projects_guard before insert or update on public.projects
+  for each row execute function public.projects_guard();
+
+-- 6) RLS -----------------------------------------------------
+alter table public.app_config           enable row level security;  -- 정책 없음 = API로 접근 불가
+alter table public.clients              enable row level security;
+alter table public.vendors              enable row level security;
+alter table public.vendor_accounts      enable row level security;
+alter table public.projects             enable row level security;
+alter table public.outsourcings         enable row level security;
+alter table public.project_money        enable row level security;
+alter table public.project_payments     enable row level security;
+alter table public.outsourcing_money    enable row level security;
+alter table public.outsourcing_payments enable row level security;
+
+do $$ declare p record; begin
+  for p in select policyname, tablename from pg_policies
+            where schemaname = 'public'
+              and tablename in ('clients','vendors','vendor_accounts','projects','outsourcings',
+                                'project_money','project_payments','outsourcing_money','outsourcing_payments') loop
+    execute format('drop policy %I on public.%I', p.policyname, p.tablename);
+  end loop;
+end $$;
+
+-- 고객사·외주업체: 승인 직원 조회·등록·수정, 삭제는 대표
+create policy cl_read   on public.clients for select to authenticated using (public.is_approved());
+create policy cl_insert on public.clients for insert to authenticated with check (public.is_approved());
+create policy cl_update on public.clients for update to authenticated using (public.is_approved()) with check (public.is_approved());
+create policy cl_delete on public.clients for delete to authenticated using (public.is_owner());
+
+create policy vd_read   on public.vendors for select to authenticated using (public.is_approved());
+create policy vd_insert on public.vendors for insert to authenticated with check (public.is_approved());
+create policy vd_update on public.vendors for update to authenticated using (public.is_approved()) with check (public.is_approved());
+create policy vd_delete on public.vendors for delete to authenticated using (public.is_owner());
+
+create policy va_all on public.vendor_accounts for all to authenticated
+  using (public.is_finance()) with check (public.is_finance());
+
+-- 프로젝트: 승인 직원 조회·등록·수정. 휴지통 행은 대표만 보임. 영구 삭제는 대표 + 휴지통에 있는 것만
+create policy pj_read   on public.projects for select to authenticated
+  using (public.is_approved() and (deleted_at is null or public.is_owner()));
+create policy pj_insert on public.projects for insert to authenticated with check (public.is_approved());
+create policy pj_update on public.projects for update to authenticated
+  using (public.is_approved() and (deleted_at is null or public.is_owner()))
+  with check (public.is_approved());
+create policy pj_delete on public.projects for delete to authenticated
+  using (public.is_owner() and deleted_at is not null);
+
+-- 외주 건: 보이는 프로젝트에 한해 승인 직원 조회·등록·수정. 삭제는 대표·재무(금액 기록이 같이 지워지므로)
+create policy os_read   on public.outsourcings for select to authenticated
+  using (public.is_approved() and exists(select 1 from public.projects p where p.id = project_id));
+create policy os_insert on public.outsourcings for insert to authenticated
+  with check (public.is_approved() and exists(select 1 from public.projects p where p.id = project_id));
+create policy os_update on public.outsourcings for update to authenticated
+  using (public.is_approved() and exists(select 1 from public.projects p where p.id = project_id))
+  with check (public.is_approved() and exists(select 1 from public.projects p where p.id = project_id));
+create policy os_delete on public.outsourcings for delete to authenticated
+  using (public.is_finance() and exists(select 1 from public.projects p where p.id = project_id));
+
+-- 금액: 대표·재무만 (보이는 프로젝트에 한해)
+create policy pm_all on public.project_money for all to authenticated
+  using (public.is_finance() and exists(select 1 from public.projects p where p.id = project_id))
+  with check (public.is_finance() and exists(select 1 from public.projects p where p.id = project_id));
+create policy pp_all on public.project_payments for all to authenticated
+  using (public.is_finance() and exists(select 1 from public.projects p where p.id = project_id))
+  with check (public.is_finance() and exists(select 1 from public.projects p where p.id = project_id));
+create policy om_all on public.outsourcing_money for all to authenticated
+  using (public.is_finance() and exists(select 1 from public.outsourcings o where o.id = outsourcing_id))
+  with check (public.is_finance() and exists(select 1 from public.outsourcings o where o.id = outsourcing_id));
+create policy op_all on public.outsourcing_payments for all to authenticated
+  using (public.is_finance() and exists(select 1 from public.outsourcings o where o.id = outsourcing_id))
+  with check (public.is_finance() and exists(select 1 from public.outsourcings o where o.id = outsourcing_id));
+
+-- 7) 계산 뷰 (security_invoker → 위 RLS 그대로 적용, 재무가 아니면 0행) ------
+create or replace view public.project_finance with (security_invoker = true) as
+select p.id                                                   as project_id,
+       coalesce(m.currency, 'KRW')                            as currency,
+       coalesce(m.amount, 0)                                  as amount,        -- 수주액
+       coalesce(pp.paid, 0)                                   as paid,          -- 입금 합계(환불 차감)
+       coalesce(m.amount, 0) - coalesce(pp.paid, 0)           as receivable,    -- 미수금
+       pp.last_paid_on,
+       coalesce(oc.cost, 0)                                   as out_cost,      -- 외주비 합계
+       coalesce(op.paid, 0)                                   as out_paid,      -- 외주 지급 합계
+       coalesce(oc.cost, 0) - coalesce(op.paid, 0)            as out_unpaid,    -- 외주 미지급
+       coalesce(m.amount, 0) - coalesce(oc.cost, 0)           as margin,        -- 마진
+       case when coalesce(m.amount, 0) > 0
+            then round((m.amount - coalesce(oc.cost, 0)) / m.amount * 100, 1) end as margin_rate
+  from public.projects p
+  left join public.project_money m on m.project_id = p.id
+  left join lateral (select sum(case when x.kind = '환불' then -x.amount else x.amount end) as paid,
+                            max(x.paid_on) as last_paid_on
+                       from public.project_payments x where x.project_id = p.id) pp on true
+  left join lateral (select sum(om.cost) as cost
+                       from public.outsourcings o join public.outsourcing_money om on om.outsourcing_id = o.id
+                      where o.project_id = p.id) oc on true
+  left join lateral (select sum(y.amount) as paid
+                       from public.outsourcings o join public.outsourcing_payments y on y.outsourcing_id = o.id
+                      where o.project_id = p.id) op on true
+ where public.is_finance();
+
+create or replace view public.outsourcing_finance with (security_invoker = true) as
+select o.id                                       as outsourcing_id,
+       o.project_id,
+       coalesce(om.cost, 0)                       as cost,
+       coalesce(y.paid, 0)                        as paid,
+       coalesce(om.cost, 0) - coalesce(y.paid, 0) as unpaid,
+       y.last_paid_on
+  from public.outsourcings o
+  left join public.outsourcing_money om on om.outsourcing_id = o.id
+  left join lateral (select sum(z.amount) as paid, max(z.paid_on) as last_paid_on
+                       from public.outsourcing_payments z where z.outsourcing_id = o.id) y on true
+ where public.is_finance();
+
+-- 8) 권한 정리 --------------------------------------------------
+-- 비로그인(anon): 전부 차단
+revoke all on all tables    in schema public from anon;
+revoke all on all sequences in schema public from anon;
+alter default privileges in schema public revoke all on tables    from anon;
+alter default privileges in schema public revoke all on sequences from anon;
+alter default privileges in schema public revoke execute on functions from anon, public;
+
+-- 로그인 사용자: 필요한 것만 (실제 허용 여부는 RLS 가 결정)
+revoke all on all tables in schema public from authenticated;
+grant select, insert, update, delete on
+  public.clients, public.vendors, public.vendor_accounts, public.projects, public.outsourcings,
+  public.project_money, public.project_payments, public.outsourcing_money, public.outsourcing_payments
+  to authenticated;
+grant select, update on public.members to authenticated;
+grant select on public.project_finance, public.outsourcing_finance to authenticated;
+-- app_config 는 API 에서 접근 불가 (SQL Editor 에서만)
+
+-- 함수: 내부용은 호출 차단, 판별 함수·이름 변경은 로그인 사용자만
+revoke execute on function public.handle_new_user()       from public, anon, authenticated;
+revoke execute on function public.members_guard()         from public, anon, authenticated;
+revoke execute on function public.projects_guard()        from public, anon, authenticated;
+revoke execute on function public.touch_updated()         from public, anon, authenticated;
+revoke execute on function public.vendor_accounts_touch() from public, anon, authenticated;
+revoke execute on function public.is_approved()           from public, anon;
+revoke execute on function public.is_owner()              from public, anon;
+revoke execute on function public.is_finance()            from public, anon;
+revoke execute on function public.set_my_name(text)       from public, anon;
+grant  execute on function public.is_approved()           to authenticated;
+grant  execute on function public.is_owner()              to authenticated;
+grant  execute on function public.is_finance()            to authenticated;
+grant  execute on function public.set_my_name(text)       to authenticated;
+
+notify pgrst, 'reload schema';
+
+
+-- 테스트 도우미 ------------------------------------------------
+create schema tst;
+grant usage on schema tst to anon, authenticated;
+create function tst.ok(label text, cond boolean) returns void language plpgsql as $$
+begin
+  if cond is not true then raise exception 'FAIL: %', label; end if;
+  raise notice 'PASS: %', label;
+end $$;
+-- SQL 이 오류를 내면 true
+create function tst.fails(q text) returns boolean language plpgsql as $$
+begin execute q; return false; exception when others then return true; end $$;
+-- 영향받은 행 수 (UPDATE/DELETE)
+create function tst.affected(q text) returns integer language plpgsql as $$
+declare n integer; begin execute q; get diagnostics n = row_count; return n; end $$;
+create function tst.cnt(q text) returns bigint language plpgsql as $$
+declare n bigint; begin execute format('select count(*) from (%s) s', q) into n; return n; end $$;
+create function tst.as_user(email text) returns void language plpgsql security definer as $$
+begin
+  perform set_config('request.jwt.claims',
+    json_build_object('sub', (select id from auth.users u where u.email = as_user.email), 'role', 'authenticated')::text, true);
+end $$;
+grant execute on all functions in schema tst to anon, authenticated;
+
+-- 사용자 준비 ---------------------------------------------------
+update public.app_config set owner_email = 'Boss@hangil.test' where id;
+insert into auth.users(id, email, raw_user_meta_data) values
+  (gen_random_uuid(), 'boss@hangil.test',    '{"name":"대표"}'),
+  (gen_random_uuid(), 'fin@hangil.test',     '{"name":"재무"}'),
+  (gen_random_uuid(), 'staff@hangil.test',   '{"name":"직원"}'),
+  (gen_random_uuid(), 'pending@hangil.test', '{"name":"대기"}'),
+  (gen_random_uuid(), 'other@hangil.test',   '{"name":"가짜대표"}');
+
+select tst.ok('대표 이메일로 가입 → 자동 대표·승인',
+  (select role = 'owner' and status = 'approved' from public.members where email = 'boss@hangil.test'));
+select tst.ok('그 외 가입자 → 대기',
+  (select bool_and(status = 'pending' and role = 'staff') from public.members where email <> 'boss@hangil.test'));
+
+-- ============ 비로그인 =============
+set local role anon;
+select set_config('request.jwt.claims', '', true);
+select tst.ok('비로그인: 프로젝트 읽기 차단',   tst.fails('select * from public.projects'));
+select tst.ok('비로그인: 고객사 읽기 차단',     tst.fails('select * from public.clients'));
+select tst.ok('비로그인: 직원 읽기 차단',       tst.fails('select * from public.members'));
+select tst.ok('비로그인: 수주액 읽기 차단',     tst.fails('select * from public.project_money'));
+select tst.ok('비로그인: 정산 뷰 읽기 차단',    tst.fails('select * from public.project_finance'));
+select tst.ok('비로그인: 고객사 등록 차단',     tst.fails($q$insert into public.clients(name) values ('x')$q$));
+select tst.ok('비로그인: 판별 함수 호출 차단',  tst.fails('select public.is_owner()'));
+select tst.ok('비로그인: 설정 읽기 차단',       tst.fails('select * from public.app_config'));
+reset role;
+
+-- ============ 승인 대기 =============
+set local role authenticated;
+select tst.as_user('pending@hangil.test');
+select tst.ok('대기: 직원 목록에 본인만',        tst.cnt('select * from public.members') = 1);
+select tst.ok('대기: 프로젝트 등록 차단',        tst.fails($q$insert into public.projects(title) values ('x')$q$));
+select tst.ok('대기: 고객사 등록 차단',          tst.fails($q$insert into public.clients(name) values ('x')$q$));
+select tst.ok('대기: 스스로 승인 불가(0행)',     tst.affected($q$update public.members set status = 'approved'$q$) = 0);
+reset role;
+
+-- ============ 대표: 승인 처리 =============
+set local role authenticated;
+select tst.as_user('boss@hangil.test');
+select tst.ok('대표: 재무 승인',  tst.affected($q$update public.members set status='approved', role='finance' where email='fin@hangil.test'$q$) = 1);
+select tst.ok('대표: 직원 승인',  tst.affected($q$update public.members set status='approved' where email='staff@hangil.test'$q$) = 1);
+select tst.ok('대표: 본인 권한 변경 차단', tst.fails($q$update public.members set role='staff' where email='boss@hangil.test'$q$));
+select tst.ok('승인 기록 남음',
+  (select approved_by is not null and approved_at is not null from public.members where email='staff@hangil.test'));
+reset role;
+
+-- ============ 일반 직원 =============
+set local role authenticated;
+select tst.as_user('staff@hangil.test');
+select tst.ok('직원: 승인된 직원만 보임(대기·거절 안 보임)', tst.cnt('select * from public.members') = 3);
+select tst.ok('직원: 다른 직원 권한 변경 불가(0행)', tst.affected($q$update public.members set role='owner'$q$) = 0);
+select public.set_my_name('홍길동');
+select tst.ok('직원: 본인 이름 변경', (select name = '홍길동' from public.members where email='staff@hangil.test'));
+select tst.ok('직원: 설정 읽기 차단', tst.fails('select * from public.app_config'));
+
+insert into public.clients(name, contact_name) values ('가나식품', '김과장');
+insert into public.vendors(name, contact_name) values ('디자인랩', '이실장'), ('영상공방', '박PD');
+insert into public.projects(client_id, title, work_type, status, deleted_at, created_by)
+  select id, '봄 시즌 캠페인', 'SNS', '진행', now(), '00000000-0000-0000-0000-000000000000'
+    from public.clients where name = '가나식품';
+select tst.ok('직원: 프로젝트 등록 (휴지통·작성자 칸은 서버가 정리)',
+  (select deleted_at is null and created_by = auth.uid() from public.projects where title = '봄 시즌 캠페인'));
+insert into public.outsourcings(project_id, vendor_id, task)
+  select p.id, v.id, v.name || ' 작업' from public.projects p, public.vendors v where p.title = '봄 시즌 캠페인';
+select tst.ok('직원: 외주 건 등록·조회', tst.cnt('select * from public.outsourcings') = 2);
+
+select tst.ok('직원: 수주액 0행',        tst.cnt('select * from public.project_money') = 0);
+select tst.ok('직원: 입금 기록 0행',     tst.cnt('select * from public.project_payments') = 0);
+select tst.ok('직원: 외주비 0행',        tst.cnt('select * from public.outsourcing_money') = 0);
+select tst.ok('직원: 외주 지급 0행',     tst.cnt('select * from public.outsourcing_payments') = 0);
+select tst.ok('직원: 정산 뷰 0행',       tst.cnt('select * from public.project_finance') = 0);
+select tst.ok('직원: 외주 정산 뷰 0행',  tst.cnt('select * from public.outsourcing_finance') = 0);
+select tst.ok('직원: 계좌 메모 0행',     tst.cnt('select * from public.vendor_accounts') = 0);
+select tst.ok('직원: 수주액 입력 차단',
+  tst.fails($q$insert into public.project_money(project_id, amount) select id, 1 from public.projects$q$));
+select tst.ok('직원: 입금 입력 차단',
+  tst.fails($q$insert into public.project_payments(project_id, amount) select id, 1 from public.projects$q$));
+select tst.ok('직원: 외주비 입력 차단',
+  tst.fails($q$insert into public.outsourcing_money(outsourcing_id, cost) select id, 1 from public.outsourcings$q$));
+select tst.ok('직원: 계좌 메모 입력 차단',
+  tst.fails($q$insert into public.vendor_accounts(vendor_id, bank_memo) select id, 'x' from public.vendors$q$));
+select tst.ok('직원: 휴지통 이동 차단',
+  tst.fails($q$update public.projects set deleted_at = now()$q$));
+select tst.ok('직원: 프로젝트 영구삭제 불가(0행)', tst.affected('delete from public.projects') = 0);
+select tst.ok('직원: 외주 건 삭제 불가(0행)',     tst.affected('delete from public.outsourcings') = 0);
+select tst.ok('직원: 고객사 삭제 불가(0행)',       tst.affected('delete from public.clients') = 0);
+select tst.ok('직원: 작성자 칸 변경 무시',
+  tst.affected($q$update public.projects set created_by = null, status = '검수'$q$) = 1
+  and (select created_by is not null from public.projects limit 1));
+reset role;
+
+-- ============ 재무 =============
+set local role authenticated;
+select tst.as_user('fin@hangil.test');
+insert into public.project_money(project_id, amount) select id, 10000000 from public.projects;
+insert into public.project_payments(project_id, kind, amount, paid_on)
+  select id, k, a, d from public.projects,
+    (values ('계약금', 3000000, date '2026-10-01'), ('잔금', 2000000, date '2026-11-15'), ('환불', 500000, date '2026-11-20')) v(k, a, d);
+insert into public.outsourcing_money(outsourcing_id, cost)
+  select o.id, case v.name when '디자인랩' then 4000000 else 1000000 end
+    from public.outsourcings o join public.vendors v on v.id = o.vendor_id;
+insert into public.outsourcing_payments(outsourcing_id, amount)
+  select o.id, 2500000 from public.outsourcings o join public.vendors v on v.id = o.vendor_id where v.name = '디자인랩';
+insert into public.vendor_accounts(vendor_id, bank_memo) select id, '국민 000-00' from public.vendors where name = '디자인랩';
+
+select tst.ok('재무: 입금 합계 = 3,000,000 + 2,000,000 − 환불 500,000', (select paid = 4500000 from public.project_finance));
+select tst.ok('재무: 미수금 = 10,000,000 − 4,500,000',               (select receivable = 5500000 from public.project_finance));
+select tst.ok('재무: 외주비 합계 5,000,000',                        (select out_cost = 5000000 from public.project_finance));
+select tst.ok('재무: 외주 미지급 2,500,000',                        (select out_unpaid = 2500000 from public.project_finance));
+select tst.ok('재무: 마진 5,000,000 / 50.0%',                       (select margin = 5000000 and margin_rate = 50.0 from public.project_finance));
+select tst.ok('재무: 외주별 미지급 (디자인랩 1.5M, 영상공방 1M)',
+  (select array_agg(unpaid order by unpaid) = array[1000000, 1500000]::numeric[] from public.outsourcing_finance));
+select tst.ok('재무: 계좌 메모 조회', tst.cnt('select * from public.vendor_accounts') = 1);
+select tst.ok('재무: 휴지통 이동 차단', tst.fails($q$update public.projects set deleted_at = now()$q$));
+select tst.ok('재무: 직원 승인 불가(0행)', tst.affected($q$update public.members set status = 'approved'$q$) = 0);
+select tst.ok('재무: 0원 입금 차단', tst.fails($q$insert into public.project_payments(project_id, amount) select id, 0 from public.projects$q$));
+reset role;
+
+-- ============ 대표: 휴지통 =============
+set local role authenticated;
+select tst.as_user('boss@hangil.test');
+select tst.ok('대표: 정산 뷰 조회', tst.cnt('select * from public.project_finance') = 1);
+select tst.ok('대표: 휴지통 밖에서 영구삭제 불가(0행)', tst.affected('delete from public.projects') = 0);
+select tst.ok('대표: 고객사 삭제(프로젝트 있음) 차단', tst.fails('delete from public.clients'));
+select tst.ok('대표: 휴지통 이동', tst.affected($q$update public.projects set deleted_at = now()$q$) = 1);
+select tst.ok('대표: 휴지통 기록(삭제자)', (select deleted_by = auth.uid() from public.projects));
+reset role;
+
+set local role authenticated;
+select tst.as_user('staff@hangil.test');
+select tst.ok('직원: 휴지통 프로젝트 안 보임', tst.cnt('select * from public.projects') = 0);
+select tst.ok('직원: 휴지통 프로젝트의 외주도 안 보임', tst.cnt('select * from public.outsourcings') = 0);
+reset role;
+set local role authenticated;
+select tst.as_user('fin@hangil.test');
+select tst.ok('재무: 휴지통 프로젝트 금액 안 보임', tst.cnt('select * from public.project_money') = 0
+  and tst.cnt('select * from public.project_finance') = 0);
+reset role;
+
+set local role authenticated;
+select tst.as_user('boss@hangil.test');
+select tst.ok('대표: 복구', tst.affected($q$update public.projects set deleted_at = null$q$) = 1);
+update public.projects set deleted_at = now();
+select tst.ok('대표: 휴지통에서 영구삭제', tst.affected('delete from public.projects') = 1);
+select tst.ok('영구삭제 시 외주·금액도 함께 삭제',
+  tst.cnt('select * from public.outsourcings') = 0 and tst.cnt('select * from public.project_payments') = 0);
+reset role;
+
+do $$ begin raise exception '✅ 권한 테스트 61개 모두 통과 — 테스트 데이터는 자동으로 되돌려졌습니다 (DB 변경 없음)'; end $$;

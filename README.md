@@ -45,16 +45,24 @@ app.css / app.js           디자인 / 기능
 config.js                  Supabase 주소·공개 키 (배포 전에 채움)
 supabase/01_schema.sql     테이블·RLS·뷰·트리거 전체
 supabase/02_owner.sql      대표 이메일 지정 (1회)
-supabase/tests/rls_test.sql  권한 테스트 61개 (트랜잭션 안에서 실행한 뒤 ROLLBACK)
+supabase/tests/rls_test.sql         권한 테스트 61개 (psql용, 실행 후 ROLLBACK)
+supabase/tests/rls_test_editor.sql  같은 테스트의 SQL Editor용 (자동 생성)
 ```
 
-## 배포 순서 (승인 후)
+## 처음 설정 (Supabase SQL Editor)
 
-1. Supabase 새 프로젝트 `hangil`을 만듭니다(서울 ap-northeast-2).
-2. 권한 테스트를 실행합니다. `rls_test.sql`의 `\i supabase/01_schema.sql` 줄에 `01_schema.sql` 내용을 넣어 실행하면, 끝에서 ROLLBACK되어 DB에 아무것도 남지 않습니다. 61개가 모두 PASS인지 확인합니다.
-3. `01_schema.sql`을 적용하고, `02_owner.sql`의 이메일을 대표 이메일로 바꿔 실행합니다.
-4. Supabase Authentication 설정에서 Site URL과 Redirect URL에 배포 주소를 넣습니다. 이메일 인증은 켜 둡니다.
+Supabase 프로젝트: `rqfbjqpwbvhynsjeifnh` (주소·공개 키는 `config.js`)
+
+1. **권한 테스트**: `supabase/tests/rls_test_editor.sql` 전체를 붙여 넣고 Run합니다.
+   → `✅ 권한 테스트 61개 모두 통과` 오류가 나오면 성공입니다. 일부러 오류를 내서 모두 되돌리므로 DB에는 아무것도 남지 않습니다.
+   → `FAIL: ...`이 나오면 멈추고 확인합니다.
+2. **스키마 적용**: `supabase/01_schema.sql` 전체를 붙여 넣고 Run합니다.
+3. **대표 지정**: `supabase/02_owner.sql`의 `OWNER@EXAMPLE.COM`을 대표 이메일로 바꿔서 Run합니다. 바꾼 이메일은 이 저장소에 커밋하지 않습니다.
+4. **로그인 주소 설정**: Authentication → URL Configuration
+   - Site URL: `https://koreayjk.github.io/hangil/`
+   - Redirect URLs: `https://koreayjk.github.io/hangil/**`
    - 기본 메일 발송은 시간당 발송 수 제한이 있습니다. 직원이 많아지면 SMTP를 연결합니다.
-5. `config.js`에 Project URL과 Publishable(anon) 키를 넣습니다.
-6. GitHub Pages: Settings → Pages → Deploy from a branch → `main` / `(root)`. 도메인은 같은 화면의 Custom domain에서 연결합니다.
-7. 대표가 가입하면 자동으로 대표·승인 상태가 됩니다. 직원이 가입하면 👥 직원 메뉴에서 승인합니다.
+5. **GitHub Pages**: Settings → Pages → Deploy from a branch → `main` / `(root)`
+6. 대표 이메일로 가입하고 메일 인증을 마치면 자동으로 대표·승인 상태가 됩니다. 직원이 가입하면 👥 직원 메뉴에서 승인합니다.
+
+스키마를 바꾸면 `python3 supabase/tests/build_editor_test.py`로 SQL Editor용 테스트 파일을 다시 만듭니다.
