@@ -51,7 +51,7 @@ supabase/tests/rls_test_editor.sql  같은 테스트의 SQL Editor용 (자동 �
 
 ## 처음 설정 (Supabase SQL Editor)
 
-Supabase 프로젝트: `rqfbjqpwbvhynsjeifnh` (주소·공개 키는 `config.js`)
+Supabase 프로젝트: `brxdxxlxuetgskqbdasc` (주소·공개 키는 `config.js`)
 
 1. **권한 테스트**: `supabase/tests/rls_test_editor.sql` 전체를 붙여 넣고 Run합니다.
    → `✅ 권한 테스트 61개 모두 통과` 오류가 나오면 성공입니다. 일부러 오류를 내서 모두 되돌리므로 DB에는 아무것도 남지 않습니다.
