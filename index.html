@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="robots" content="noindex, nofollow">
+<title>한길 — 프로젝트·정산 관리</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23f5b14c'/%3E%3Cpath d='M9 24 L16 8 L23 24' stroke='%2318140d' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M16 14v3M16 20v2' stroke='%2318140d' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" crossorigin href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css">
+<link rel="stylesheet" href="app.css">
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="config.js"></script>
+</head>
+<body>
+
+<!-- 로그인 · 가입 · 승인 대기 -->
+<div class="gate" id="gate">
+  <div class="gbox">
+    <div class="brand big"><span class="mk" aria-hidden="true"></span><b>한길</b></div>
+    <p class="gsub">프로젝트 · 외주 · 정산 관리</p>
+
+    <div id="gLoading" class="gmsg">불러오는 중…</div>
+
+    <form id="gLogin" class="gform" hidden>
+      <div class="seg" role="tablist">
+        <button type="button" class="on" data-gtab="login">로그인</button>
+        <button type="button" data-gtab="signup">직원 가입</button>
+      </div>
+      <label class="fld sname" hidden><span>이름</span><input name="name" autocomplete="name"></label>
+      <label class="fld"><span>이메일</span><input name="email" type="email" autocomplete="username" required></label>
+      <label class="fld"><span>비밀번호</span><input name="password" type="password" autocomplete="current-password" minlength="6" required></label>
+      <button class="btn pri wide" type="submit" id="gSubmit">로그인</button>
+      <button class="lnk" type="button" id="gForgot">비밀번호를 잊으셨나요?</button>
+      <p class="gerr" id="gErr" role="alert"></p>
+    </form>
+
+    <div id="gWait" class="gmsg" hidden>
+      <div class="gicon">⏳</div>
+      <h2>승인 대기 중입니다</h2>
+      <p id="gWaitMsg">대표가 승인하면 바로 사용할 수 있습니다.</p>
+      <div class="row center gap">
+        <button class="btn" type="button" id="gRecheck">다시 확인</button>
+        <button class="btn" type="button" data-logout>로그아웃</button>
+      </div>
+    </div>
+
+    <div id="gSetup" class="gmsg" hidden>
+      <div class="gicon">⚙️</div>
+      <h2>연결 설정이 필요합니다</h2>
+      <p><code>config.js</code> 에 Supabase 프로젝트 주소와 키를 넣어 주세요.</p>
+    </div>
+  </div>
+</div>
+
+<!-- 앱 -->
+<div class="app" id="app" hidden>
+  <aside class="side">
+    <div class="side-brand"><div class="brand"><span class="mk" aria-hidden="true"></span><b>한길</b></div></div>
+    <nav class="side-nav" id="nav">
+      <div class="nav-grp" style="--dot:var(--acc)">
+        <div class="nav-sec">업무</div>
+        <button data-view="list">📋 리스트</button>
+        <button data-view="board">🗂 작업진행</button>
+        <button data-view="analysis">📈 분석</button>
+        <button data-view="money" data-fin>💰 매출·정산</button>
+      </div>
+      <div class="nav-grp" style="--dot:var(--line2)">
+        <div class="nav-sec">관리</div>
+        <button data-view="clients">🏢 고객사</button>
+        <button data-view="vendors">🤝 외주업체</button>
+        <button data-view="members" data-owner>👥 직원 <span class="cnt" id="pendingCnt" hidden></span></button>
+        <button data-view="trash" data-owner>🗑 휴지통</button>
+      </div>
+    </nav>
+    <div class="side-foot">
+      <button class="me" type="button" id="meBtn" title="이름 바꾸기"><b id="meName"></b><span id="meRole"></span></button>
+      <button class="btn sm" type="button" data-logout>로그아웃</button>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="main-top">
+      <h1 id="viewTitle"></h1>
+      <div class="row gap">
+        <button class="btn sm" type="button" id="reloadBtn" title="새로고침">↻ 새로고침</button>
+        <button class="btn pri" type="button" id="newProjectBtn">+ 새 프로젝트</button>
+      </div>
+    </header>
+    <section id="view"></section>
+  </main>
+</div>
+
+<div class="modal" id="modal" hidden>
+  <div class="mbox" role="dialog" aria-modal="true" aria-labelledby="mTitle">
+    <div class="mhead"><h2 id="mTitle"></h2><button class="x" type="button" data-close aria-label="닫기">✕</button></div>
+    <div class="mbody" id="mBody"></div>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script src="app.js"></script>
+</body>
+</html>

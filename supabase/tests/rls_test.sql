@@ -1,0 +1,185 @@
+-- ============================================================
+-- tests/rls_test.sql — 권한 테스트 (전부 트랜잭션 안에서 실행 후 ROLLBACK → DB에 아무것도 남지 않음)
+-- 사용법: psql ... -v ON_ERROR_STOP=1 -f tests/rls_test.sql   (01_schema.sql 을 \i 로 같이 불러옴)
+--   대표 / 재무 / 일반 직원 / 승인 대기 / 비로그인 다섯 경우를 확인합니다.
+-- ============================================================
+\set QUIET on
+\pset tuples_only on
+\pset format unaligned
+set client_min_messages = notice;
+begin;
+\i supabase/01_schema.sql
+
+-- 테스트 도우미 ------------------------------------------------
+create schema tst;
+grant usage on schema tst to anon, authenticated;
+create function tst.ok(label text, cond boolean) returns void language plpgsql as $$
+begin
+  if cond is not true then raise exception 'FAIL: %', label; end if;
+  raise notice 'PASS: %', label;
+end $$;
+-- SQL 이 오류를 내면 true
+create function tst.fails(q text) returns boolean language plpgsql as $$
+begin execute q; return false; exception when others then return true; end $$;
+-- 영향받은 행 수 (UPDATE/DELETE)
+create function tst.affected(q text) returns integer language plpgsql as $$
+declare n integer; begin execute q; get diagnostics n = row_count; return n; end $$;
+create function tst.cnt(q text) returns bigint language plpgsql as $$
+declare n bigint; begin execute format('select count(*) from (%s) s', q) into n; return n; end $$;
+create function tst.as_user(email text) returns void language plpgsql security definer as $$
+begin
+  perform set_config('request.jwt.claims',
+    json_build_object('sub', (select id from auth.users u where u.email = as_user.email), 'role', 'authenticated')::text, true);
+end $$;
+grant execute on all functions in schema tst to anon, authenticated;
+
+-- 사용자 준비 ---------------------------------------------------
+update public.app_config set owner_email = 'Boss@hangil.test' where id;
+insert into auth.users(id, email, raw_user_meta_data) values
+  (gen_random_uuid(), 'boss@hangil.test',    '{"name":"대표"}'),
+  (gen_random_uuid(), 'fin@hangil.test',     '{"name":"재무"}'),
+  (gen_random_uuid(), 'staff@hangil.test',   '{"name":"직원"}'),
+  (gen_random_uuid(), 'pending@hangil.test', '{"name":"대기"}'),
+  (gen_random_uuid(), 'other@hangil.test',   '{"name":"가짜대표"}');
+
+select tst.ok('대표 이메일로 가입 → 자동 대표·승인',
+  (select role = 'owner' and status = 'approved' from public.members where email = 'boss@hangil.test'));
+select tst.ok('그 외 가입자 → 대기',
+  (select bool_and(status = 'pending' and role = 'staff') from public.members where email <> 'boss@hangil.test'));
+
+-- ============ 비로그인 =============
+set local role anon;
+select set_config('request.jwt.claims', '', true);
+select tst.ok('비로그인: 프로젝트 읽기 차단',   tst.fails('select * from public.projects'));
+select tst.ok('비로그인: 고객사 읽기 차단',     tst.fails('select * from public.clients'));
+select tst.ok('비로그인: 직원 읽기 차단',       tst.fails('select * from public.members'));
+select tst.ok('비로그인: 수주액 읽기 차단',     tst.fails('select * from public.project_money'));
+select tst.ok('비로그인: 정산 뷰 읽기 차단',    tst.fails('select * from public.project_finance'));
+select tst.ok('비로그인: 고객사 등록 차단',     tst.fails($q$insert into public.clients(name) values ('x')$q$));
+select tst.ok('비로그인: 판별 함수 호출 차단',  tst.fails('select public.is_owner()'));
+select tst.ok('비로그인: 설정 읽기 차단',       tst.fails('select * from public.app_config'));
+reset role;
+
+-- ============ 승인 대기 =============
+set local role authenticated;
+select tst.as_user('pending@hangil.test');
+select tst.ok('대기: 직원 목록에 본인만',        tst.cnt('select * from public.members') = 1);
+select tst.ok('대기: 프로젝트 등록 차단',        tst.fails($q$insert into public.projects(title) values ('x')$q$));
+select tst.ok('대기: 고객사 등록 차단',          tst.fails($q$insert into public.clients(name) values ('x')$q$));
+select tst.ok('대기: 스스로 승인 불가(0행)',     tst.affected($q$update public.members set status = 'approved'$q$) = 0);
+reset role;
+
+-- ============ 대표: 승인 처리 =============
+set local role authenticated;
+select tst.as_user('boss@hangil.test');
+select tst.ok('대표: 재무 승인',  tst.affected($q$update public.members set status='approved', role='finance' where email='fin@hangil.test'$q$) = 1);
+select tst.ok('대표: 직원 승인',  tst.affected($q$update public.members set status='approved' where email='staff@hangil.test'$q$) = 1);
+select tst.ok('대표: 본인 권한 변경 차단', tst.fails($q$update public.members set role='staff' where email='boss@hangil.test'$q$));
+select tst.ok('승인 기록 남음',
+  (select approved_by is not null and approved_at is not null from public.members where email='staff@hangil.test'));
+reset role;
+
+-- ============ 일반 직원 =============
+set local role authenticated;
+select tst.as_user('staff@hangil.test');
+select tst.ok('직원: 승인된 직원만 보임(대기·거절 안 보임)', tst.cnt('select * from public.members') = 3);
+select tst.ok('직원: 다른 직원 권한 변경 불가(0행)', tst.affected($q$update public.members set role='owner'$q$) = 0);
+select public.set_my_name('홍길동');
+select tst.ok('직원: 본인 이름 변경', (select name = '홍길동' from public.members where email='staff@hangil.test'));
+select tst.ok('직원: 설정 읽기 차단', tst.fails('select * from public.app_config'));
+
+insert into public.clients(name, contact_name) values ('가나식품', '김과장');
+insert into public.vendors(name, contact_name) values ('디자인랩', '이실장'), ('영상공방', '박PD');
+insert into public.projects(client_id, title, work_type, status, deleted_at, created_by)
+  select id, '봄 시즌 캠페인', 'SNS', '진행', now(), '00000000-0000-0000-0000-000000000000'
+    from public.clients where name = '가나식품';
+select tst.ok('직원: 프로젝트 등록 (휴지통·작성자 칸은 서버가 정리)',
+  (select deleted_at is null and created_by = auth.uid() from public.projects where title = '봄 시즌 캠페인'));
+insert into public.outsourcings(project_id, vendor_id, task)
+  select p.id, v.id, v.name || ' 작업' from public.projects p, public.vendors v where p.title = '봄 시즌 캠페인';
+select tst.ok('직원: 외주 건 등록·조회', tst.cnt('select * from public.outsourcings') = 2);
+
+select tst.ok('직원: 수주액 0행',        tst.cnt('select * from public.project_money') = 0);
+select tst.ok('직원: 입금 기록 0행',     tst.cnt('select * from public.project_payments') = 0);
+select tst.ok('직원: 외주비 0행',        tst.cnt('select * from public.outsourcing_money') = 0);
+select tst.ok('직원: 외주 지급 0행',     tst.cnt('select * from public.outsourcing_payments') = 0);
+select tst.ok('직원: 정산 뷰 0행',       tst.cnt('select * from public.project_finance') = 0);
+select tst.ok('직원: 외주 정산 뷰 0행',  tst.cnt('select * from public.outsourcing_finance') = 0);
+select tst.ok('직원: 계좌 메모 0행',     tst.cnt('select * from public.vendor_accounts') = 0);
+select tst.ok('직원: 수주액 입력 차단',
+  tst.fails($q$insert into public.project_money(project_id, amount) select id, 1 from public.projects$q$));
+select tst.ok('직원: 입금 입력 차단',
+  tst.fails($q$insert into public.project_payments(project_id, amount) select id, 1 from public.projects$q$));
+select tst.ok('직원: 외주비 입력 차단',
+  tst.fails($q$insert into public.outsourcing_money(outsourcing_id, cost) select id, 1 from public.outsourcings$q$));
+select tst.ok('직원: 계좌 메모 입력 차단',
+  tst.fails($q$insert into public.vendor_accounts(vendor_id, bank_memo) select id, 'x' from public.vendors$q$));
+select tst.ok('직원: 휴지통 이동 차단',
+  tst.fails($q$update public.projects set deleted_at = now()$q$));
+select tst.ok('직원: 프로젝트 영구삭제 불가(0행)', tst.affected('delete from public.projects') = 0);
+select tst.ok('직원: 외주 건 삭제 불가(0행)',     tst.affected('delete from public.outsourcings') = 0);
+select tst.ok('직원: 고객사 삭제 불가(0행)',       tst.affected('delete from public.clients') = 0);
+select tst.ok('직원: 작성자 칸 변경 무시',
+  tst.affected($q$update public.projects set created_by = null, status = '검수'$q$) = 1
+  and (select created_by is not null from public.projects limit 1));
+reset role;
+
+-- ============ 재무 =============
+set local role authenticated;
+select tst.as_user('fin@hangil.test');
+insert into public.project_money(project_id, amount) select id, 10000000 from public.projects;
+insert into public.project_payments(project_id, kind, amount, paid_on)
+  select id, k, a, d from public.projects,
+    (values ('계약금', 3000000, date '2026-10-01'), ('잔금', 2000000, date '2026-11-15'), ('환불', 500000, date '2026-11-20')) v(k, a, d);
+insert into public.outsourcing_money(outsourcing_id, cost)
+  select o.id, case v.name when '디자인랩' then 4000000 else 1000000 end
+    from public.outsourcings o join public.vendors v on v.id = o.vendor_id;
+insert into public.outsourcing_payments(outsourcing_id, amount)
+  select o.id, 2500000 from public.outsourcings o join public.vendors v on v.id = o.vendor_id where v.name = '디자인랩';
+insert into public.vendor_accounts(vendor_id, bank_memo) select id, '국민 000-00' from public.vendors where name = '디자인랩';
+
+select tst.ok('재무: 입금 합계 = 3,000,000 + 2,000,000 − 환불 500,000', (select paid = 4500000 from public.project_finance));
+select tst.ok('재무: 미수금 = 10,000,000 − 4,500,000',               (select receivable = 5500000 from public.project_finance));
+select tst.ok('재무: 외주비 합계 5,000,000',                        (select out_cost = 5000000 from public.project_finance));
+select tst.ok('재무: 외주 미지급 2,500,000',                        (select out_unpaid = 2500000 from public.project_finance));
+select tst.ok('재무: 마진 5,000,000 / 50.0%',                       (select margin = 5000000 and margin_rate = 50.0 from public.project_finance));
+select tst.ok('재무: 외주별 미지급 (디자인랩 1.5M, 영상공방 1M)',
+  (select array_agg(unpaid order by unpaid) = array[1000000, 1500000]::numeric[] from public.outsourcing_finance));
+select tst.ok('재무: 계좌 메모 조회', tst.cnt('select * from public.vendor_accounts') = 1);
+select tst.ok('재무: 휴지통 이동 차단', tst.fails($q$update public.projects set deleted_at = now()$q$));
+select tst.ok('재무: 직원 승인 불가(0행)', tst.affected($q$update public.members set status = 'approved'$q$) = 0);
+select tst.ok('재무: 0원 입금 차단', tst.fails($q$insert into public.project_payments(project_id, amount) select id, 0 from public.projects$q$));
+reset role;
+
+-- ============ 대표: 휴지통 =============
+set local role authenticated;
+select tst.as_user('boss@hangil.test');
+select tst.ok('대표: 정산 뷰 조회', tst.cnt('select * from public.project_finance') = 1);
+select tst.ok('대표: 휴지통 밖에서 영구삭제 불가(0행)', tst.affected('delete from public.projects') = 0);
+select tst.ok('대표: 고객사 삭제(프로젝트 있음) 차단', tst.fails('delete from public.clients'));
+select tst.ok('대표: 휴지통 이동', tst.affected($q$update public.projects set deleted_at = now()$q$) = 1);
+select tst.ok('대표: 휴지통 기록(삭제자)', (select deleted_by = auth.uid() from public.projects));
+reset role;
+
+set local role authenticated;
+select tst.as_user('staff@hangil.test');
+select tst.ok('직원: 휴지통 프로젝트 안 보임', tst.cnt('select * from public.projects') = 0);
+select tst.ok('직원: 휴지통 프로젝트의 외주도 안 보임', tst.cnt('select * from public.outsourcings') = 0);
+reset role;
+set local role authenticated;
+select tst.as_user('fin@hangil.test');
+select tst.ok('재무: 휴지통 프로젝트 금액 안 보임', tst.cnt('select * from public.project_money') = 0
+  and tst.cnt('select * from public.project_finance') = 0);
+reset role;
+
+set local role authenticated;
+select tst.as_user('boss@hangil.test');
+select tst.ok('대표: 복구', tst.affected($q$update public.projects set deleted_at = null$q$) = 1);
+update public.projects set deleted_at = now();
+select tst.ok('대표: 휴지통에서 영구삭제', tst.affected('delete from public.projects') = 1);
+select tst.ok('영구삭제 시 외주·금액도 함께 삭제',
+  tst.cnt('select * from public.outsourcings') = 0 and tst.cnt('select * from public.project_payments') = 0);
+reset role;
+
+\echo '=== 모든 권한 테스트 통과 — ROLLBACK (DB 변경 없음) ==='
+rollback;
