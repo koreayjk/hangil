@@ -17,6 +17,7 @@
 | 🏢 고객사 / 🤝 외주업체 | 재사용 목록. 외주업체 정산 계좌 메모는 대표·재무만 볼 수 있음 | 승인된 직원 전체 (삭제는 대표) |
 | 👥 직원 | 가입 승인·거절, 권한 지정(대표/재무/직원) | 대표 |
 | 🗑 휴지통 | 휴지통으로 옮긴 프로젝트의 복구·영구 삭제 | 대표 |
+| 📎 참고 자료 | 프로젝트 상세 안에서 참고 사이트 링크·시안·브리프·계약서 파일을 저장(파일당 20MB, 끌어다 놓기 가능). 작업진행 카드에 📎 개수, 검색에 자료 제목·메모 포함 | 그 프로젝트를 볼 수 있는 직원 (삭제는 올린 본인·대표) |
 
 ## 계산 방식
 
@@ -36,6 +37,7 @@
 - 휴지통 이동·복구·영구 삭제는 대표만 할 수 있습니다. 영구 삭제는 휴지통에 있는 프로젝트만 가능합니다.
 - 외주 건 삭제는 대표·재무만 할 수 있습니다. 삭제하면 그 외주의 금액 기록도 함께 지워지기 때문입니다.
 - 본인의 권한·상태는 바꿀 수 없습니다. 대표가 실수로 자기 계정을 잠그는 일을 막기 위해서입니다.
+- 참고 자료 파일은 비공개 저장소(`project-files`)에 `{프로젝트 id}/` 폴더로 들어가고, 그 프로젝트를 볼 수 있는 승인 직원만 열 수 있습니다. 파일 주소는 1시간 동안만 유효한 서명 주소입니다. 링크는 `http(s)://` 주소만 저장됩니다.
 
 ## 파일
 
@@ -45,7 +47,8 @@ app.css / app.js           디자인 / 기능
 config.js                  Supabase 주소·공개 키 (배포 전에 채움)
 supabase/01_schema.sql     테이블·RLS·뷰·트리거 전체
 supabase/02_owner.sql      대표 이메일 지정 (1회)
-supabase/tests/rls_test.sql         권한 테스트 61개 (psql용, 실행 후 ROLLBACK)
+supabase/03_project_refs.sql  참고 자료(링크·파일) 테이블·파일 저장소·권한
+supabase/tests/rls_test.sql         권한 테스트 81개 (psql용, 실행 후 ROLLBACK)
 supabase/tests/rls_test_editor.sql  같은 테스트의 SQL Editor용 (자동 생성)
 ```
 
@@ -54,15 +57,16 @@ supabase/tests/rls_test_editor.sql  같은 테스트의 SQL Editor용 (자동 �
 Supabase 프로젝트: `brxdxxlxuetgskqbdasc` (주소·공개 키는 `config.js`)
 
 1. **권한 테스트**: `supabase/tests/rls_test_editor.sql` 전체를 붙여 넣고 Run합니다.
-   → `✅ 권한 테스트 61개 모두 통과` 오류가 나오면 성공입니다. 일부러 오류를 내서 모두 되돌리므로 DB에는 아무것도 남지 않습니다.
+   → `✅ 권한 테스트 81개 모두 통과` 오류가 나오면 성공입니다. 일부러 오류를 내서 모두 되돌리므로 DB에는 아무것도 남지 않습니다.
    → `FAIL: ...`이 나오면 멈추고 확인합니다.
 2. **스키마 적용**: `supabase/01_schema.sql` 전체를 붙여 넣고 Run합니다.
-3. **대표 지정**: `supabase/02_owner.sql`의 `OWNER@EXAMPLE.COM`을 대표 이메일로 바꿔서 Run합니다. 바꾼 이메일은 이 저장소에 커밋하지 않습니다.
-4. **로그인 주소 설정**: Authentication → URL Configuration
+3. **참고 자료 기능**: `supabase/03_project_refs.sql` 전체를 붙여 넣고 Run합니다. (01 다음에 언제 실행해도 되고, 여러 번 실행해도 안전합니다)
+4. **대표 지정**: `supabase/02_owner.sql`의 `OWNER@EXAMPLE.COM`을 대표 이메일로 바꿔서 Run합니다. 바꾼 이메일은 이 저장소에 커밋하지 않습니다.
+5. **로그인 주소 설정**: Authentication → URL Configuration
    - Site URL: `https://koreayjk.github.io/hangil/`
    - Redirect URLs: `https://koreayjk.github.io/hangil/**`
    - 기본 메일 발송은 시간당 발송 수 제한이 있습니다. 직원이 많아지면 SMTP를 연결합니다.
-5. **GitHub Pages**: Settings → Pages → Deploy from a branch → `main` / `(root)`
-6. 대표 이메일로 가입하고 메일 인증을 마치면 자동으로 대표·승인 상태가 됩니다. 직원이 가입하면 👥 직원 메뉴에서 승인합니다.
+6. **GitHub Pages**: Settings → Pages → Deploy from a branch → `main` / `(root)`
+7. 대표 이메일로 가입하고 메일 인증을 마치면 자동으로 대표·승인 상태가 됩니다. 직원이 가입하면 👥 직원 메뉴에서 승인합니다.
 
 스키마를 바꾸면 `python3 supabase/tests/build_editor_test.py`로 SQL Editor용 테스트 파일을 다시 만듭니다.

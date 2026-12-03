@@ -1,7 +1,7 @@
 -- ============================================================
 -- rls_test_editor.sql — Supabase SQL Editor 에 통째로 붙여 넣고 Run (자동 생성 파일, 직접 고치지 말 것)
 -- 결과 읽는 법:
---   "✅ 권한 테스트 61개 모두 통과" 오류가 나오면 성공 (일부러 오류를 내서 전부 되돌림 → DB 변경 없음)
+--   "✅ 권한 테스트 81개 모두 통과" 오류가 나오면 성공 (일부러 오류를 내서 전부 되돌림 → DB 변경 없음)
 --   "FAIL: ..." 오류가 나오면 그 항목이 실패한 것 (역시 전부 되돌려짐)
 -- ============================================================
 -- ============================================================
@@ -422,6 +422,106 @@ grant  execute on function public.set_my_name(text)       to authenticated;
 
 notify pgrst, 'reload schema';
 
+-- ============================================================
+-- 03_project_refs.sql — 프로젝트별 참고 자료 (링크 · 파일)
+-- 실행 위치: Supabase SQL Editor (01_schema.sql 적용 후)
+--
+--  1) project_refs 테이블: 링크(주소·제목·메모) 또는 파일(저장 경로·이름·크기)
+--  2) 파일 저장소: 비공개 버킷 project-files (파일당 최대 20MB)
+--     경로 규칙: {프로젝트 id}/{임의 이름}  → 그 프로젝트를 볼 수 있는 직원만 읽기·올리기
+--  3) 권한: 승인 직원은 조회·추가·수정, 삭제는 올린 본인 또는 대표
+--     휴지통에 있는 프로젝트의 자료는 대표만 보임 (프로젝트 권한을 그대로 따름)
+-- ============================================================
+
+-- 1) 테이블 ----------------------------------------------------
+create table if not exists public.project_refs (
+  id         bigint generated always as identity primary key,
+  project_id bigint not null references public.projects(id) on delete cascade,
+  kind       text not null check (kind in ('link','file')),
+  title      text,
+  url        text check (url is null or url ~* '^https?://'),        -- javascript: 등 차단
+  file_path  text,
+  file_name  text,
+  file_size  bigint,
+  mime       text,
+  memo       text,
+  created_at timestamptz not null default now(),
+  created_by uuid default auth.uid(),
+  constraint project_refs_shape check (
+    (kind = 'link' and url is not null and file_path is null) or
+    (kind = 'file' and file_path is not null and url is null))
+);
+create index if not exists project_refs_project_idx on public.project_refs(project_id);
+
+-- 작성자·작성일은 서버가 정함
+create or replace function public.project_refs_guard() returns trigger
+  language plpgsql set search_path = public as $$
+begin
+  if tg_op = 'INSERT' then
+    new.created_at := now();
+    new.created_by := auth.uid();
+  else
+    new.created_at := old.created_at;
+    new.created_by := old.created_by;
+    new.project_id := old.project_id;
+    new.kind       := old.kind;
+    new.file_path  := old.file_path;
+  end if;
+  return new;
+end $$;
+drop trigger if exists project_refs_guard on public.project_refs;
+create trigger project_refs_guard before insert or update on public.project_refs
+  for each row execute function public.project_refs_guard();
+
+alter table public.project_refs enable row level security;
+drop policy if exists pr_read   on public.project_refs;
+drop policy if exists pr_insert on public.project_refs;
+drop policy if exists pr_update on public.project_refs;
+drop policy if exists pr_delete on public.project_refs;
+create policy pr_read on public.project_refs for select to authenticated
+  using (public.is_approved() and exists(select 1 from public.projects p where p.id = project_id));
+create policy pr_insert on public.project_refs for insert to authenticated
+  with check (public.is_approved() and exists(select 1 from public.projects p where p.id = project_id));
+create policy pr_update on public.project_refs for update to authenticated
+  using (public.is_approved() and exists(select 1 from public.projects p where p.id = project_id))
+  with check (public.is_approved());
+create policy pr_delete on public.project_refs for delete to authenticated
+  using (public.is_approved() and (created_by = auth.uid() or public.is_owner())
+         and exists(select 1 from public.projects p where p.id = project_id));
+
+revoke all on public.project_refs from anon;
+revoke all on public.project_refs from authenticated;
+grant select, insert, update, delete on public.project_refs to authenticated;
+revoke execute on function public.project_refs_guard() from public, anon, authenticated;
+
+-- 2) 파일 저장소 ------------------------------------------------
+insert into storage.buckets (id, name, public, file_size_limit)
+values ('project-files', 'project-files', false, 20971520)
+on conflict (id) do update set public = false, file_size_limit = excluded.file_size_limit;
+
+-- 경로 첫 폴더가 "볼 수 있는 프로젝트 id" 인지 확인
+create or replace function public.can_see_project_folder(p_name text) returns boolean
+  language sql stable set search_path = public as $$
+  select public.is_approved()
+     and (storage.foldername(p_name))[1] ~ '^[0-9]+$'
+     and exists(select 1 from public.projects p where p.id = ((storage.foldername(p_name))[1])::bigint);
+$$;
+revoke execute on function public.can_see_project_folder(text) from public, anon;
+grant  execute on function public.can_see_project_folder(text) to authenticated;
+
+drop policy if exists pf_read   on storage.objects;
+drop policy if exists pf_upload on storage.objects;
+drop policy if exists pf_delete on storage.objects;
+create policy pf_read on storage.objects for select to authenticated
+  using (bucket_id = 'project-files' and public.can_see_project_folder(name));
+create policy pf_upload on storage.objects for insert to authenticated
+  with check (bucket_id = 'project-files' and public.can_see_project_folder(name));
+create policy pf_delete on storage.objects for delete to authenticated
+  using (bucket_id = 'project-files' and public.can_see_project_folder(name)
+         and (owner_id = auth.uid()::text or public.is_owner()));
+
+notify pgrst, 'reload schema';
+
 
 -- 테스트 도우미 ------------------------------------------------
 create schema tst;
@@ -537,6 +637,53 @@ select tst.ok('직원: 작성자 칸 변경 무시',
   and (select created_by is not null from public.projects limit 1));
 reset role;
 
+-- ============ 참고 자료 (링크·파일) =============
+set local role authenticated;
+select tst.as_user('staff@hangil.test');
+insert into public.project_refs(project_id, kind, title, url, created_by)
+  select id, 'link', '경쟁사 인스타', 'https://instagram.com/example', null from public.projects;
+select tst.ok('직원: 참고 링크 추가 (작성자는 서버가 기록)', (select created_by = auth.uid() from public.project_refs));
+select tst.ok('직원: javascript: 주소 차단',
+  tst.fails($q$insert into public.project_refs(project_id, kind, url) select id, 'link', 'javascript:alert(1)' from public.projects$q$));
+select tst.ok('직원: 링크·파일 형식 검사',
+  tst.fails($q$insert into public.project_refs(project_id, kind) select id, 'file' from public.projects$q$));
+select tst.ok('직원: 프로젝트 폴더에 파일 올리기',
+  tst.affected($q$insert into storage.objects(bucket_id, name) select 'project-files', id || '/a.pdf' from public.projects$q$) = 1);
+select tst.ok('직원: 없는 프로젝트 폴더 업로드 차단',
+  tst.fails($q$insert into storage.objects(bucket_id, name) values ('project-files', '999999999/x.pdf')$q$));
+select tst.ok('직원: 폴더 없는 경로 업로드 차단',
+  tst.fails($q$insert into storage.objects(bucket_id, name) values ('project-files', 'x.pdf')$q$));
+insert into public.project_refs(project_id, kind, title, file_path, file_name)
+  select id, 'file', '브리프', id || '/a.pdf', 'brief.pdf' from public.projects;
+select tst.ok('직원: 파일 자료 기록', tst.cnt('select * from public.project_refs') = 2);
+select tst.ok('직원: 파일 읽기', tst.cnt($q$select * from storage.objects where bucket_id = 'project-files'$q$) = 1);
+insert into public.project_refs(project_id, kind, url) select id, 'link', 'https://example.com/tmp' from public.projects;
+select tst.ok('직원: 본인 자료 삭제', tst.affected($q$delete from public.project_refs where url = 'https://example.com/tmp'$q$) = 1);
+reset role;
+
+set local role authenticated;
+select tst.as_user('fin@hangil.test');
+select tst.ok('재무: 자료 조회', tst.cnt('select * from public.project_refs') = 2);
+select tst.ok('재무: 남이 올린 자료 삭제 불가(0행)', tst.affected('delete from public.project_refs') = 0);
+select tst.ok('재무: 자료 수정 시 작성자 변경 무시',
+  tst.affected($q$update public.project_refs set created_by = auth.uid(), memo = '메모'$q$) = 2
+  and (select bool_and(created_by <> auth.uid()) from public.project_refs));
+reset role;
+
+set local role authenticated;
+select tst.as_user('pending@hangil.test');
+select tst.ok('대기: 자료 0행', tst.cnt('select * from public.project_refs') = 0);
+select tst.ok('대기: 파일 0개', tst.cnt('select * from storage.objects') = 0);
+select tst.ok('대기: 파일 올리기 차단',
+  tst.fails($q$insert into storage.objects(bucket_id, name) values ('project-files', '1/b.pdf')$q$));
+reset role;
+
+set local role anon;
+select set_config('request.jwt.claims', '', true);
+select tst.ok('비로그인: 자료 읽기 차단', tst.fails('select * from public.project_refs'));
+select tst.ok('비로그인: 파일 0개', tst.cnt('select * from storage.objects') = 0);
+reset role;
+
 -- ============ 재무 =============
 set local role authenticated;
 select tst.as_user('fin@hangil.test');
@@ -578,6 +725,8 @@ set local role authenticated;
 select tst.as_user('staff@hangil.test');
 select tst.ok('직원: 휴지통 프로젝트 안 보임', tst.cnt('select * from public.projects') = 0);
 select tst.ok('직원: 휴지통 프로젝트의 외주도 안 보임', tst.cnt('select * from public.outsourcings') = 0);
+select tst.ok('직원: 휴지통 프로젝트의 자료·파일 안 보임',
+  tst.cnt('select * from public.project_refs') = 0 and tst.cnt('select * from storage.objects') = 0);
 reset role;
 set local role authenticated;
 select tst.as_user('fin@hangil.test');
@@ -588,10 +737,12 @@ reset role;
 set local role authenticated;
 select tst.as_user('boss@hangil.test');
 select tst.ok('대표: 복구', tst.affected($q$update public.projects set deleted_at = null$q$) = 1);
+select tst.ok('대표: 남이 올린 자료 삭제', tst.affected($q$delete from public.project_refs where kind = 'link'$q$) = 1);
 update public.projects set deleted_at = now();
 select tst.ok('대표: 휴지통에서 영구삭제', tst.affected('delete from public.projects') = 1);
 select tst.ok('영구삭제 시 외주·금액도 함께 삭제',
   tst.cnt('select * from public.outsourcings') = 0 and tst.cnt('select * from public.project_payments') = 0);
+select tst.ok('영구삭제 시 자료 기록도 삭제', tst.cnt('select * from public.project_refs') = 0);
 reset role;
 
-do $$ begin raise exception '✅ 권한 테스트 61개 모두 통과 — 테스트 데이터는 자동으로 되돌려졌습니다 (DB 변경 없음)'; end $$;
+do $$ begin raise exception '✅ 권한 테스트 81개 모두 통과 — 테스트 데이터는 자동으로 되돌려졌습니다 (DB 변경 없음)'; end $$;

@@ -27,7 +27,7 @@ const by = (arr, key) => Object.fromEntries(arr.map(x => [x[key], x]));
 let sb = null;
 const S = {
   user: null, member: null,
-  members: [], clients: [], vendors: [], projects: [], trash: [], outs: [],
+  members: [], clients: [], vendors: [], projects: [], trash: [], outs: [], refs: [],
   fin: {}, ofin: {}, money: {}, pays: [], omoney: {}, opays: [], vacc: {},
   view: 'list',
   f: { q: '', client: '', manager: '', status: 'open', from: '', to: '' },
@@ -126,14 +126,16 @@ async function fetchAll(table, order = [['id', true]]) {
   }
 }
 async function loadAll() {
-  const [members, clients, vendors, projects, outs] = await Promise.all([
+  const [members, clients, vendors, projects, outs, refs] = await Promise.all([
     fetchAll('members', [['created_at', true]]),
     fetchAll('clients', [['name', true]]),
     fetchAll('vendors', [['name', true]]),
     fetchAll('projects', [['ordered_on', false], ['id', false]]),
-    fetchAll('outsourcings', [['id', true]])
+    fetchAll('outsourcings', [['id', true]]),
+    // 참고 자료 표(03_project_refs.sql)가 아직 없으면 그 칸만 안내하고 나머지는 정상 동작
+    fetchAll('project_refs', [['created_at', true], ['id', true]]).then(r => { S.refsOff = false; return r; }, () => { S.refsOff = true; return []; })
   ]);
-  Object.assign(S, { members, clients, vendors, outs });
+  Object.assign(S, { members, clients, vendors, outs, refs });
   S.projects = projects.filter(p => !p.deleted_at);
   S.trash = projects.filter(p => p.deleted_at);
   const meRow = members.find(x => x.id === S.user.id); if (meRow) S.member = meRow;
@@ -165,6 +167,12 @@ const memberName = id => { const m = S.members.find(x => x.id === id); return m 
 const projCur = pid => (S.money[pid] || {}).currency || 'KRW';
 const finOf = pid => S.fin[pid] || { amount: 0, paid: 0, receivable: 0, out_cost: 0, out_paid: 0, out_unpaid: 0, margin: 0, margin_rate: null, currency: projCur(pid) };
 const outsOf = pid => S.outs.filter(o => o.project_id === pid);
+const refsOf = pid => S.refs.filter(r => r.project_id === pid);
+const BUCKET = 'project-files', MAX_FILE = 20 * 1024 * 1024;
+function fmtSize(n) { n = Number(n) || 0; return n >= 1048576 ? (n / 1048576).toFixed(1) + 'MB' : n >= 1024 ? Math.round(n / 1024) + 'KB' : n + 'B'; }
+function hostOf(u) { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return u; } }
+function normUrl(v) { v = (v || '').trim(); if (v && !/^[a-z][a-z0-9+.-]*:/i.test(v)) v = 'https://' + v; return v; }
+const fileIcon = r => /^image\//.test(r.mime || '') ? '🖼' : /pdf/.test(r.mime || '') || /\.pdf$/i.test(r.file_name || '') ? '📕' : /(sheet|excel|csv)/.test(r.mime || '') ? '📊' : /(presentation|powerpoint)/.test(r.mime || '') ? '📽' : /^video\//.test(r.mime || '') ? '🎬' : '📄';
 function currencies() {
   const set = new Set(Object.values(S.money).map(m => m.currency));
   set.add('KRW');
@@ -268,7 +276,7 @@ function filtered() {
     if (f.from && p.ordered_on < f.from) return false;
     if (f.to && p.ordered_on > f.to) return false;
     if (q) {
-      const hay = [p.title, clientName(p.client_id), p.client_contact_name, p.work_type, memberName(p.manager_id), p.memo, ...outsOf(p.id).map(o => vendorName(o.vendor_id))].join(' ').toLowerCase();
+      const hay = [p.title, clientName(p.client_id), p.client_contact_name, p.work_type, memberName(p.manager_id), p.memo, ...outsOf(p.id).map(o => vendorName(o.vendor_id)), ...refsOf(p.id).map(r => (r.title || '') + ' ' + (r.memo || ''))].join(' ').toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -341,7 +349,7 @@ function renderBoard(v) {
     return `<div class="card${isLate(p) ? ' late' : ''}" draggable="true" data-pid="${p.id}">
       <div class="t">${esc(p.title)}</div>
       <div class="m"><span>${esc(clientName(p.client_id) || '고객사 미지정')}</span>${p.work_type ? `<span>· ${esc(p.work_type)}</span>` : ''}</div>
-      <div class="m">${ddayHTML(p)}${p.manager_id ? `<span>👤 ${esc(memberName(p.manager_id))}</span>` : ''}${os.length ? `<span>🤝 외주 ${os.length}</span>` : ''}</div>
+      <div class="m">${ddayHTML(p)}${p.manager_id ? `<span>👤 ${esc(memberName(p.manager_id))}</span>` : ''}${os.length ? `<span>🤝 외주 ${os.length}</span>` : ''}${refsOf(p.id).length ? `<span>📎 ${refsOf(p.id).length}</span>` : ''}</div>
       ${p.status === '보류' || p.status === '취소' ? (p.hold_reason ? `<div class="m">사유: ${esc(p.hold_reason)}</div>` : '') : ''}
     </div>`;
   };
@@ -695,6 +703,7 @@ function projectModal(pid, keepScroll, focus) {
           <div class="act"><button class="btn pri" type="submit">외주 등록</button></div>
         </form></details>
     </div>`;
+    html += refsSection(pid);
     if (isOwner()) {
       html += `<div class="foot-act">${trashed
         ? `<button class="btn" type="button" data-restore>↩ 복구</button><button class="btn danger" type="button" data-purge>영구 삭제</button>`
@@ -827,6 +836,7 @@ function bindProjectModal(body, p, isNew, cur) {
     refresh();
   });
   $$('[data-editos]', body).forEach(b => b.onclick = () => editOutsourcing(Number(b.dataset.editos)));
+  bindRefs(body, pid);
 
   const tr = $('[data-trash]', body);
   if (tr) tr.onclick = async () => {
@@ -840,10 +850,123 @@ function bindProjectModal(body, p, isNew, cur) {
   if (pg) pg.onclick = () => purgeProject(p);
 }
 async function purgeProject(p) {
-  if (!confirm(`“${p.title}” 을(를) 영구 삭제할까요?\n입금·외주·지급 기록까지 모두 지워지며 되돌릴 수 없습니다.`)) return;
+  if (!confirm(`“${p.title}” 을(를) 영구 삭제할까요?\n입금·외주·지급 기록과 참고 자료 파일까지 모두 지워지며 되돌릴 수 없습니다.`)) return;
+  const paths = refsOf(p.id).filter(r => r.kind === 'file').map(r => r.file_path);
+  if (paths.length) { const { error } = await sb.storage.from(BUCKET).remove(paths); if (error) { toast('첨부 파일 삭제 실패: ' + errMsg(error), true); return; } }
   try { await run(sb.from('projects').delete().eq('id', p.id), '영구 삭제했습니다.'); } catch { return; }
   closeModal(); refresh();
 }
+/* ---------- 📎 참고 자료 ---------- */
+function refsSection(pid) {
+  if (S.refsOff) return `<div class="sect" id="secRefs"><h3>📎 참고 자료</h3>
+    <p class="dim" style="font-size:.86rem">참고 자료 기능을 쓰려면 대표가 Supabase SQL Editor에서 <b>supabase/03_project_refs.sql</b>을 한 번 실행해야 합니다.</p></div>`;
+  const refs = refsOf(pid), me = S.user.id;
+  const row = r => {
+    const who = memberName(r.created_by), canDel = r.created_by === me || isOwner();
+    const meta = [r.kind === 'link' ? esc(hostOf(r.url)) : esc(fmtSize(r.file_size)), who ? esc(who) : '', esc((r.created_at || '').slice(0, 10))].filter(Boolean).join(' · ');
+    const title = esc(r.title || (r.kind === 'link' ? hostOf(r.url) : r.file_name));
+    return `<li class="ref">
+      <span class="ri" aria-hidden="true">${r.kind === 'link' ? '🔗' : fileIcon(r)}</span>
+      <div class="rb">${r.kind === 'link'
+        ? `<a href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">${title}</a>`
+        : `<a class="rlink" href="#" data-openref="${r.id}" target="_blank" rel="noopener noreferrer">${title}</a>`}
+        ${r.memo ? `<div class="rm">${esc(r.memo)}</div>` : ''}<div class="d">${meta}</div></div>
+      <div class="row gap">${r.kind === 'file' ? `<button class="btn xs" type="button" data-dlref="${r.id}" title="내려받기">⬇</button>` : ''}
+        ${canDel ? `<button class="btn xs danger" type="button" data-delref="${r.id}">삭제</button>` : ''}</div></li>`;
+  };
+  return `<div class="sect" id="secRefs"><h3>📎 참고 자료 <span class="dim" style="font-weight:500">${refs.length}건</span>
+      <span class="spacer"></span><span class="dim" style="font-weight:500;font-size:.78rem">참고 사이트 · 시안 · 브리프 · 계약서 등</span></h3>
+    ${refs.length ? `<ul class="refs">${refs.map(row).join('')}</ul>` : '<p class="dim" style="font-size:.86rem;margin-bottom:10px">아직 저장한 자료가 없습니다. 링크를 붙여 넣거나 파일을 이 칸에 끌어다 놓으세요.</p>'}
+    <div class="seg inline" data-reftab style="margin-top:4px"><button type="button" class="on" data-t="link">🔗 링크</button><button type="button" data-t="file">📄 파일</button></div>
+    <form class="refrow" id="refLinkForm" autocomplete="off">
+      <label class="fld"><span>주소 *</span><input name="url" required placeholder="https://… 또는 naver.com" inputmode="url"></label>
+      <label class="fld"><span>제목</span><input name="title" placeholder="비우면 사이트 주소로"></label>
+      <label class="fld"><span>메모</span><input name="memo" placeholder="왜 참고하는지 등"></label>
+      <button class="btn pri" type="submit">+ 링크 저장</button></form>
+    <form class="refrow" id="refFileForm" hidden>
+      <label class="fld"><span>파일 * <span class="dim">(여러 개 가능, 파일당 20MB까지)</span></span><input type="file" name="files" multiple required></label>
+      <label class="fld"><span>메모</span><input name="memo"></label>
+      <button class="btn pri" type="submit">+ 파일 올리기</button></form>
+  </div>`;
+}
+async function uploadRefFiles(pid, files, memo) {
+  let ok = 0;
+  for (const f of files) {
+    if (f.size > MAX_FILE) { toast(`${f.name}: 20MB를 넘어서 올릴 수 없습니다.`, true); continue; }
+    const ext = ((f.name.match(/\.[A-Za-z0-9]{1,8}$/) || [''])[0]).toLowerCase();
+    const path = `${pid}/${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}${ext}`;
+    const up = await sb.storage.from(BUCKET).upload(path, f, { contentType: f.type || 'application/octet-stream', upsert: false });
+    if (up.error) { toast(`${f.name}: ${errMsg(up.error)}`, true); continue; }
+    const ins = await sb.from('project_refs').insert({ project_id: pid, kind: 'file', title: f.name, file_path: path, file_name: f.name, file_size: f.size, mime: f.type || null, memo: nz(memo) });
+    if (ins.error) { await sb.storage.from(BUCKET).remove([path]); toast(`${f.name}: ${errMsg(ins.error)}`, true); continue; }
+    ok++;
+  }
+  if (ok) toast(`파일 ${ok}개를 올렸습니다.`);
+  return ok;
+}
+// 파일 링크: 자료 칸이 열릴 때 1시간짜리 서명 주소를 한 번에 받아 일반 링크로 걸어 둠 (팝업 차단 걱정 없음)
+async function signFileLinks(sec) {
+  const links = $$('a[data-openref]', sec);
+  const paths = links.map(a => (S.refs.find(r => r.id === Number(a.dataset.openref)) || {}).file_path).filter(Boolean);
+  if (!paths.length) return;
+  const { data, error } = await sb.storage.from(BUCKET).createSignedUrls(paths, 3600);
+  if (error) { toast('파일 주소를 받지 못했습니다: ' + errMsg(error), true); return; }
+  const map = Object.fromEntries((data || []).filter(x => x.signedUrl).map(x => [x.path, x.signedUrl]));
+  links.forEach(a => { const r = S.refs.find(x => x.id === Number(a.dataset.openref)); if (r && map[r.file_path]) a.href = map[r.file_path]; });
+}
+async function downloadRefFile(r) {
+  const { data, error } = await sb.storage.from(BUCKET).createSignedUrl(r.file_path, 300, { download: r.file_name || true });
+  if (error) { toast(errMsg(error), true); return; }
+  const a = document.createElement('a'); a.href = data.signedUrl; a.rel = 'noopener'; document.body.appendChild(a); a.click(); a.remove();
+}
+function bindRefs(body, pid) {
+  const sec = $('#secRefs', body); if (!sec) return;
+  const lf = $('#refLinkForm', sec), ff = $('#refFileForm', sec); if (!lf) return;
+  $$('[data-reftab] [data-t]', sec).forEach(b => b.onclick = () => {
+    $$('[data-reftab] [data-t]', sec).forEach(x => x.classList.toggle('on', x === b));
+    lf.hidden = b.dataset.t !== 'link'; ff.hidden = b.dataset.t !== 'file';
+  });
+  lf.onsubmit = async e => {
+    e.preventDefault();
+    const f = formData(lf), url = normUrl(f.url);
+    if (!/^https?:\/\/[^\s]+\.[^\s]+/i.test(url)) { toast('http:// 또는 https:// 로 시작하는 주소만 저장할 수 있습니다.', true); return; }
+    try { await run(sb.from('project_refs').insert({ project_id: pid, kind: 'link', url, title: nz(f.title.trim()), memo: nz(f.memo.trim()) }), '링크를 저장했습니다.'); } catch { return; }
+    refresh();
+  };
+  ff.onsubmit = async e => {
+    e.preventDefault();
+    const btn = $('button[type=submit]', ff), files = [...ff.files.files];
+    if (!files.length) return;
+    btn.disabled = true; btn.textContent = '올리는 중…';
+    await uploadRefFiles(pid, files, ff.memo.value.trim());
+    refresh();
+  };
+  // 파일을 자료 칸에 끌어다 놓기
+  sec.addEventListener('dragover', e => { if ([...e.dataTransfer.types].includes('Files')) { e.preventDefault(); sec.classList.add('drop'); } });
+  sec.addEventListener('dragleave', e => { if (!sec.contains(e.relatedTarget)) sec.classList.remove('drop'); });
+  sec.addEventListener('drop', async e => {
+    if (!e.dataTransfer.files.length) return;
+    e.preventDefault(); sec.classList.remove('drop');
+    toast('올리는 중…');
+    await uploadRefFiles(pid, [...e.dataTransfer.files], '');
+    refresh();
+  });
+  const byId = id => S.refs.find(r => r.id === Number(id));
+  $$('a[data-openref]', sec).forEach(a => a.addEventListener('click', e => { if (a.getAttribute('href') === '#') { e.preventDefault(); toast('파일 주소를 준비 중입니다. 잠시 후 다시 눌러 주세요.'); } }));
+  signFileLinks(sec);
+  $$('[data-dlref]', sec).forEach(b => b.onclick = () => downloadRefFile(byId(b.dataset.dlref)));
+  $$('[data-delref]', sec).forEach(b => b.onclick = async () => {
+    const r = byId(b.dataset.delref); if (!r) return;
+    if (!confirm(`“${r.title || r.file_name || r.url}” 자료를 삭제할까요?`)) return;
+    const { data, error } = await sb.from('project_refs').delete().eq('id', r.id).select('id');
+    if (error) { toast(errMsg(error), true); return; }
+    if (!data.length) { toast('올린 본인 또는 대표만 삭제할 수 있습니다.', true); return; }
+    if (r.kind === 'file') { const rm = await sb.storage.from(BUCKET).remove([r.file_path]); if (rm.error) toast('기록은 지웠지만 파일 삭제에 실패했습니다: ' + errMsg(rm.error), true); else toast('삭제했습니다.'); }
+    else toast('삭제했습니다.');
+    refresh();
+  });
+}
+
 function editOutsourcing(oid) {
   const o = S.outs.find(x => x.id === oid); if (!o) return;
   const pid = o.project_id;

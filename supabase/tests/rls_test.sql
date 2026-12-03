@@ -9,6 +9,7 @@
 set client_min_messages = notice;
 begin;
 \i supabase/01_schema.sql
+\i supabase/03_project_refs.sql
 
 -- 테스트 도우미 ------------------------------------------------
 create schema tst;
@@ -124,6 +125,53 @@ select tst.ok('직원: 작성자 칸 변경 무시',
   and (select created_by is not null from public.projects limit 1));
 reset role;
 
+-- ============ 참고 자료 (링크·파일) =============
+set local role authenticated;
+select tst.as_user('staff@hangil.test');
+insert into public.project_refs(project_id, kind, title, url, created_by)
+  select id, 'link', '경쟁사 인스타', 'https://instagram.com/example', null from public.projects;
+select tst.ok('직원: 참고 링크 추가 (작성자는 서버가 기록)', (select created_by = auth.uid() from public.project_refs));
+select tst.ok('직원: javascript: 주소 차단',
+  tst.fails($q$insert into public.project_refs(project_id, kind, url) select id, 'link', 'javascript:alert(1)' from public.projects$q$));
+select tst.ok('직원: 링크·파일 형식 검사',
+  tst.fails($q$insert into public.project_refs(project_id, kind) select id, 'file' from public.projects$q$));
+select tst.ok('직원: 프로젝트 폴더에 파일 올리기',
+  tst.affected($q$insert into storage.objects(bucket_id, name) select 'project-files', id || '/a.pdf' from public.projects$q$) = 1);
+select tst.ok('직원: 없는 프로젝트 폴더 업로드 차단',
+  tst.fails($q$insert into storage.objects(bucket_id, name) values ('project-files', '999999999/x.pdf')$q$));
+select tst.ok('직원: 폴더 없는 경로 업로드 차단',
+  tst.fails($q$insert into storage.objects(bucket_id, name) values ('project-files', 'x.pdf')$q$));
+insert into public.project_refs(project_id, kind, title, file_path, file_name)
+  select id, 'file', '브리프', id || '/a.pdf', 'brief.pdf' from public.projects;
+select tst.ok('직원: 파일 자료 기록', tst.cnt('select * from public.project_refs') = 2);
+select tst.ok('직원: 파일 읽기', tst.cnt($q$select * from storage.objects where bucket_id = 'project-files'$q$) = 1);
+insert into public.project_refs(project_id, kind, url) select id, 'link', 'https://example.com/tmp' from public.projects;
+select tst.ok('직원: 본인 자료 삭제', tst.affected($q$delete from public.project_refs where url = 'https://example.com/tmp'$q$) = 1);
+reset role;
+
+set local role authenticated;
+select tst.as_user('fin@hangil.test');
+select tst.ok('재무: 자료 조회', tst.cnt('select * from public.project_refs') = 2);
+select tst.ok('재무: 남이 올린 자료 삭제 불가(0행)', tst.affected('delete from public.project_refs') = 0);
+select tst.ok('재무: 자료 수정 시 작성자 변경 무시',
+  tst.affected($q$update public.project_refs set created_by = auth.uid(), memo = '메모'$q$) = 2
+  and (select bool_and(created_by <> auth.uid()) from public.project_refs));
+reset role;
+
+set local role authenticated;
+select tst.as_user('pending@hangil.test');
+select tst.ok('대기: 자료 0행', tst.cnt('select * from public.project_refs') = 0);
+select tst.ok('대기: 파일 0개', tst.cnt('select * from storage.objects') = 0);
+select tst.ok('대기: 파일 올리기 차단',
+  tst.fails($q$insert into storage.objects(bucket_id, name) values ('project-files', '1/b.pdf')$q$));
+reset role;
+
+set local role anon;
+select set_config('request.jwt.claims', '', true);
+select tst.ok('비로그인: 자료 읽기 차단', tst.fails('select * from public.project_refs'));
+select tst.ok('비로그인: 파일 0개', tst.cnt('select * from storage.objects') = 0);
+reset role;
+
 -- ============ 재무 =============
 set local role authenticated;
 select tst.as_user('fin@hangil.test');
@@ -165,6 +213,8 @@ set local role authenticated;
 select tst.as_user('staff@hangil.test');
 select tst.ok('직원: 휴지통 프로젝트 안 보임', tst.cnt('select * from public.projects') = 0);
 select tst.ok('직원: 휴지통 프로젝트의 외주도 안 보임', tst.cnt('select * from public.outsourcings') = 0);
+select tst.ok('직원: 휴지통 프로젝트의 자료·파일 안 보임',
+  tst.cnt('select * from public.project_refs') = 0 and tst.cnt('select * from storage.objects') = 0);
 reset role;
 set local role authenticated;
 select tst.as_user('fin@hangil.test');
@@ -175,10 +225,12 @@ reset role;
 set local role authenticated;
 select tst.as_user('boss@hangil.test');
 select tst.ok('대표: 복구', tst.affected($q$update public.projects set deleted_at = null$q$) = 1);
+select tst.ok('대표: 남이 올린 자료 삭제', tst.affected($q$delete from public.project_refs where kind = 'link'$q$) = 1);
 update public.projects set deleted_at = now();
 select tst.ok('대표: 휴지통에서 영구삭제', tst.affected('delete from public.projects') = 1);
 select tst.ok('영구삭제 시 외주·금액도 함께 삭제',
   tst.cnt('select * from public.outsourcings') = 0 and tst.cnt('select * from public.project_payments') = 0);
+select tst.ok('영구삭제 시 자료 기록도 삭제', tst.cnt('select * from public.project_refs') = 0);
 reset role;
 
 \echo '=== 모든 권한 테스트 통과 — ROLLBACK (DB 변경 없음) ==='
