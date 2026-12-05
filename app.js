@@ -109,7 +109,17 @@ function moneyInput(el) {
     el.value = Number(i || 0).toLocaleString('ko-KR') + (f != null ? '.' + f.slice(0, 2) : '');
   });
 }
-function bindMoney(root) { $$('input[data-money]', root).forEach(moneyInput); }
+function bindMoney(root) { $$('input[data-money]', root).forEach(moneyInput); $$('input[data-vat]', root).forEach(vatButton); }
+// 모든 금액은 공급가액(부가세 별도). 통장 금액(부가세 포함)을 넣었으면 ÷1.1 버튼으로 공급가로 바꿈
+function vatButton(el) {
+  if (el.nextElementSibling && el.nextElementSibling.classList.contains('vatbtn')) return;
+  const b = document.createElement('button');
+  b.type = 'button'; b.className = 'vatbtn'; b.textContent = '÷1.1';
+  b.title = '부가세 포함 금액(통장 금액)을 넣었으면 눌러서 공급가액으로 바꿉니다';
+  b.setAttribute('aria-label', '부가세 포함 금액을 공급가액으로 바꾸기');
+  b.onclick = () => { const n = parseNum(el.value); if (!(n > 0)) { el.focus(); return; } el.value = Math.round(n / 1.1).toLocaleString('ko-KR'); el.dispatchEvent(new Event('change', { bubbles: true })); };
+  el.after(b);
+}
 function formData(form) { return Object.fromEntries(new FormData(form).entries()); }
 const nz = v => (v === '' || v == null ? null : v);
 
@@ -638,7 +648,7 @@ function projectModal(pid, keepScroll, focus) {
     <label class="fld"><span>시작일</span><input type="date" name="start_date" value="${esc(p.start_date)}"></label>
     <label class="fld"><span>마감일</span><input type="date" name="due_date" value="${esc(p.due_date)}"></label>
     <label class="fld s4 holdf" ${OTHER.includes(p.status) ? '' : 'hidden'}><span>보류·취소 사유</span><input name="hold_reason" value="${esc(p.hold_reason)}"></label>
-    ${isNew && fin ? `<label class="fld s2"><span>수주액</span><input name="amount" data-money inputmode="decimal" placeholder="0"></label>
+    ${isNew && fin ? `<label class="fld s2"><span>수주액 <span class="vat">부가세 별도</span></span><input name="amount" data-money data-vat inputmode="decimal" placeholder="0"></label>
       <label class="fld"><span>통화</span><select name="currency">${opts(CURRENCIES, 'KRW')}</select></label>` : ''}
     <label class="fld s4"><span>메모</span><textarea name="memo" rows="2">${esc(p.memo)}</textarea></label>
     <div class="act">${isNew ? '' : `<span class="dim" style="font-size:.76rem;margin-right:auto;align-self:center">등록 ${esc((p.created_at || '').slice(0, 10))} · ${esc(memberName(p.created_by) || '')}${p.done_on ? ` · 완료 ${esc(p.done_on)}` : ''}</span>`}
@@ -658,7 +668,7 @@ function projectModal(pid, keepScroll, focus) {
           <div class="chip ${x.margin < 0 ? 'bad' : 'good'}">마진 · 마진율<b>${fmtMoney(x.margin, cur)} · ${pct(x.margin_rate)}</b></div>${projExpChips(pid, cur)}
         </div>
         <form class="row gap" id="amtForm">
-          <label class="fld" style="flex:1 1 200px"><span>수주액</span><input name="amount" data-money inputmode="decimal" value="${x.amount ? Number(x.amount).toLocaleString('ko-KR') : ''}" placeholder="0"></label>
+          <label class="fld" style="flex:1 1 200px"><span>수주액 <span class="vat">부가세 별도</span></span><input name="amount" data-money data-vat inputmode="decimal" value="${x.amount ? Number(x.amount).toLocaleString('ko-KR') : ''}" placeholder="0"></label>
           <label class="fld" style="width:110px"><span>통화</span><select name="currency">${opts(CURRENCIES, cur)}</select></label>
           <button class="btn" type="submit" style="align-self:flex-end">수주액 저장</button>
         </form>
@@ -668,7 +678,7 @@ function projectModal(pid, keepScroll, focus) {
         </tbody></table>
         <form class="addrow" id="payForm">
           <label class="fld"><span>구분</span><select name="kind">${opts(PAY_KINDS, x.paid > 0 ? '잔금' : '계약금')}</select></label>
-          <label class="fld"><span>금액</span><input name="amount" data-money inputmode="decimal" required placeholder="${x.receivable > 0 ? Number(x.receivable).toLocaleString('ko-KR') : '0'}"></label>
+          <label class="fld"><span>입금액 <span class="vat">부가세 별도</span></span><input name="amount" data-money data-vat inputmode="decimal" required placeholder="${x.receivable > 0 ? Number(x.receivable).toLocaleString('ko-KR') : '0'}"></label>
           <label class="fld"><span>입금일</span><input type="date" name="paid_on" value="${today()}" required></label>
           <label class="fld"><span>방법</span><input name="method" list="payMethods" placeholder="계좌이체"><datalist id="payMethods"><option value="계좌이체"><option value="카드"><option value="현금"><option value="세금계산서 발행 후 이체"></datalist></label>
           <label class="fld"><span>메모</span><input name="memo"></label>
@@ -688,12 +698,12 @@ function projectModal(pid, keepScroll, focus) {
           ${fin ? `<div class="chips" style="margin:10px 0 6px">
               <div class="chip">외주비<b>${fmtMoney(ox.cost, cur)}</b></div><div class="chip">지급<b>${fmtMoney(ox.paid, cur)}</b></div>
               <div class="chip ${ox.unpaid > 0 ? 'warn' : 'good'}">미지급<b>${fmtMoney(ox.unpaid, cur)}</b></div></div>
-            <form class="row gap" data-costform="${o.id}"><label class="fld" style="flex:1 1 180px"><span>외주비 (${cur})</span><input name="cost" data-money inputmode="decimal" value="${ox.cost ? Number(ox.cost).toLocaleString('ko-KR') : ''}" placeholder="0"></label>
+            <form class="row gap" data-costform="${o.id}"><label class="fld" style="flex:1 1 180px"><span>외주비 (${cur}) <span class="vat">부가세 별도</span></span><input name="cost" data-money data-vat inputmode="decimal" value="${ox.cost ? Number(ox.cost).toLocaleString('ko-KR') : ''}" placeholder="0"></label>
               <button class="btn sm" type="submit" style="align-self:flex-end">외주비 저장</button></form>
             ${op.length ? `<table class="mini"><tbody>${op.map(y => `<tr><td class="num">${esc(y.paid_on)}</td><td class="r num">${fmtMoney(y.amount, cur)}</td><td>${esc(y.method || '')}</td><td class="dim">${esc(y.memo || '')}</td>
               <td class="r"><button class="btn xs danger" type="button" data-delopay="${y.id}">삭제</button></td></tr>`).join('')}</tbody></table>` : ''}
             <form class="addrow" data-opayform="${o.id}">
-              <label class="fld"><span>지급액</span><input name="amount" data-money inputmode="decimal" required placeholder="${ox.unpaid > 0 ? Number(ox.unpaid).toLocaleString('ko-KR') : '0'}"></label>
+              <label class="fld"><span>지급액 <span class="vat">부가세 별도</span></span><input name="amount" data-money data-vat inputmode="decimal" required placeholder="${ox.unpaid > 0 ? Number(ox.unpaid).toLocaleString('ko-KR') : '0'}"></label>
               <label class="fld"><span>지급일</span><input type="date" name="paid_on" value="${today()}" required></label>
               <label class="fld"><span>방법</span><input name="method" list="payMethods" placeholder="계좌이체"></label>
               <label class="fld"><span>메모</span><input name="memo"></label>
@@ -708,7 +718,7 @@ function projectModal(pid, keepScroll, focus) {
           <label class="fld"><span>연락처</span><input name="vendor_contact_phone" inputmode="tel"></label>
           <label class="fld s2"><span>업무 내용</span><input name="task" placeholder="예: 인스타 피드 디자인 12장"></label>
           <label class="fld"><span>외주 마감</span><input type="date" name="due_date"></label>
-          ${fin ? `<label class="fld"><span>외주비 (${cur})</span><input name="cost" data-money inputmode="decimal" placeholder="0"></label>` : '<span></span>'}
+          ${fin ? `<label class="fld"><span>외주비 (${cur}) <span class="vat">부가세 별도</span></span><input name="cost" data-money data-vat inputmode="decimal" placeholder="0"></label>` : '<span></span>'}
           <label class="fld s4"><span>메모</span><input name="memo"></label>
           <div class="act"><button class="btn pri" type="submit">외주 등록</button></div>
         </form></details>

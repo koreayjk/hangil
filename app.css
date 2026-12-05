@@ -342,3 +342,10 @@ tr.editing td{background:rgba(245,177,76,.08)}
 .bal-form .fld span .dim{font-weight:400;font-size:.72rem}
 #balPanel h3{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 @media(max-width:820px){.fa-grades{grid-template-columns:repeat(2,minmax(0,1fr))}.bal-form fieldset{grid-template-columns:1fr 1fr}.fa-rt td.why{min-width:180px}}
+
+/* 부가세 별도 표시 · ÷1.1 버튼 */
+.vat{font-size:.66rem;font-weight:700;color:var(--muted);background:var(--soft);border-radius:6px;padding:1px 6px;white-space:nowrap}
+.fld:has(>.vatbtn){position:relative}
+.fld>input[data-vat]{padding-right:56px}
+.vatbtn{position:absolute;right:5px;bottom:5px;height:30px;border:1px solid var(--line2);background:var(--panel);color:var(--ink2);border-radius:7px;font-size:.72rem;font-weight:700;padding:0 8px}
+.vatbtn:hover{border-color:var(--acc);color:var(--acc)}

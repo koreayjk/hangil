@@ -19,14 +19,14 @@ S.fa = { year: String(new Date().getFullYear()), tab: 'bs', basis: 'accrual', ed
 const BS_FIELDS = [
   ['cash', '현금및현금성자산', 'ca', '통장 잔액 · 현금'],
   ['st_invest', '단기금융상품', 'ca', '정기예금 등 1년 안 만기'],
-  ['ar', '매출채권 (미수금)', 'ca', '비우면 자동: 수주액 − 입금'],
+  ['ar', '매출채권 (미수금)', 'ca', '비우면 자동: 수주액 − 입금 (부가세 별도)'],
   ['other_quick', '기타 당좌자산', 'ca', '선급금 · 미수금 · 부가세대급금'],
   ['inventory', '재고자산', 'ca', '없으면 0'],
   ['invest', '투자자산', 'nca', '장기 보유 주식 · 출자금'],
   ['tangible', '유형자산', 'nca', '장비 · 차량 · 비품 (감가상각 후)'],
   ['intangible', '무형자산', 'nca', '소프트웨어 · 상표권'],
   ['other_noncur', '기타 비유동자산', 'nca', '임차보증금 등'],
-  ['ap', '매입채무 (외주 미지급)', 'cl', '비우면 자동: 외주비 − 지급'],
+  ['ap', '매입채무 (외주 미지급)', 'cl', '비우면 자동: 외주비 − 지급 (부가세 별도)'],
   ['st_borrow', '단기차입금', 'cl', '1년 안에 갚을 대출'],
   ['other_cur_liab', '기타 유동부채', 'cl', '미지급금 · 예수금 · 부가세예수금'],
   ['lt_borrow', '장기차입금', 'ncl', ''],
@@ -383,7 +383,7 @@ function isStatement(A) {
       ${row('<b>Ⅷ. 법인세차감전순이익</b>', 'ebt', 'tot')}${row('Ⅸ. 법인세비용', 'tax')}
       ${row('<b>Ⅹ. 당기순이익</b>', 'net', 'tot net')}
     </tbody></table></div>
-    <p class="note">외주비는 ${S.fa.basis === 'cash' ? '그 기간에 지급한 금액' : '그 기간에 수주한 프로젝트의 외주비'}, 경비는 📒 회계에 기록한 날짜 기준입니다. 경비가 어느 줄에 들어갈지는 ⚙ 설정 → 계정과목의 "손익 구분"으로 정합니다.</p></div>`;
+    <p class="note">모든 금액은 공급가액(부가세 별도)입니다. 외주비는 ${S.fa.basis === 'cash' ? '그 기간에 지급한 금액' : '그 기간에 수주한 프로젝트의 외주비'}, 경비는 📒 회계에 기록한 날짜 기준입니다. 경비가 어느 줄에 들어갈지는 ⚙ 설정 → 계정과목의 "손익 구분"으로 정합니다.</p></div>`;
 }
 
 function isMonthly(A) {
@@ -424,7 +424,7 @@ function balPanel() {
         <td class="r num">${fmtMoney(x.assets)}</td><td class="r num">${fmtMoney(x.liab)}</td><td class="r num ${x.equity <= 0 ? 'neg' : ''}">${fmtMoney(x.equity)}</td><td class="dim">${esc(b.memo || '')}</td>
         <td class="r nowrap"><button class="btn xs" type="button" data-baledit="${b.id}">수정</button> <button class="btn xs danger" type="button" data-baldel="${b.id}">삭제</button></td></tr>`; }).join('')}
     </tbody></table></div>` : (open ? '' : '<p class="dim" style="font-size:.86rem">아직 입력한 기준일이 없습니다. 작년 12월 31일과 지난달 말 잔액을 넣으면 전년 대비 · 평균잔액 지표까지 계산됩니다.</p>')}
-    <p class="note">자본 합계는 자산 − 부채로 자동 계산되고, 자본금을 뺀 나머지가 이익잉여금 등으로 표시됩니다. 매출채권 · 매입채무 칸을 비워 두면 그 기준일까지의 수주 · 입금 · 외주 기록으로 자동 계산합니다(세무 장부와 다르면 직접 입력).</p></div>`;
+    <p class="note">자본 합계는 자산 − 부채로 자동 계산되고, 자본금을 뺀 나머지가 이익잉여금 등으로 표시됩니다. 매출채권 · 매입채무 칸을 비워 두면 그 기준일까지의 수주 · 입금 · 외주 기록으로 자동 계산합니다. 앱 금액은 부가세 별도라, 세무 장부(부가세 포함)의 매출채권과 비교할 때는 자동값 × 1.1 로 보세요. 장부 숫자를 그대로 쓰려면 직접 입력하세요.</p></div>`;
 }
 
 function bindFa(v) {

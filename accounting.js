@@ -80,7 +80,7 @@ function renderAcc(v) {
     <select data-acc="year" aria-label="연도">${opts(years.map(y => [y, y + '년']), yr)}</select>
     <select data-acc="month" aria-label="월">${opts([[0, '1년 전체'], ...Array.from({ length: 12 }, (_, i) => [i + 1, `${i + 1}월`])], mo)}</select>
     <div class="seg inline" data-basis>${[['cash', '입금 기준'], ['accrual', '수주 기준']].map(([k, l]) => `<button type="button" data-b="${k}" class="${A.basis === k ? 'on' : ''}">${l}</button>`).join('')}</div>
-    <span class="dim" style="font-size:.8rem">${A.basis === 'cash' ? '실제 들어오고 나간 날짜 기준' : '수주일 기준 · 취소 제외'} · 경비는 경비 날짜 기준${foreign ? ' · 원화(KRW)만' : ''}</span>
+    <span class="dim" style="font-size:.8rem">${A.basis === 'cash' ? '실제 들어오고 나간 날짜 기준' : '수주일 기준 · 취소 제외'} · 경비는 경비 날짜 기준 · 모든 금액 공급가액(부가세 별도)${foreign ? ' · 원화(KRW)만' : ''}</span>
     <button class="btn sm xls" type="button" data-xls="acc">⬇ 엑셀 (${esc(label)})</button>
   </div>`;
   const cards = `<div class="cards">
@@ -147,7 +147,7 @@ function expensePanel(d, label) {
     <form class="addrow acc-form" id="expForm" autocomplete="off">
       <label class="fld"><span>날짜</span><input type="date" name="spent_on" value="${esc(E ? E.spent_on : today())}" required></label>
       <label class="fld"><span>계정과목</span><select name="account_id" required>${acctOpts}</select></label>
-      <label class="fld"><span>금액</span><input name="amount" data-money inputmode="decimal" required value="${E ? Number(E.amount).toLocaleString('ko-KR') : ''}" placeholder="0"></label>
+      <label class="fld"><span>금액 <span class="vat">부가세 별도</span></span><input name="amount" data-money data-vat inputmode="decimal" required value="${E ? Number(E.amount).toLocaleString('ko-KR') : ''}" placeholder="0"></label>
       <label class="fld"><span>거래처</span><input name="party" list="accParties" value="${esc(party)}" placeholder="받는 곳"><datalist id="accParties">${S.vendors.map(x => `<option value="${esc(x.name)}">`).join('')}</datalist></label>
       <label class="fld"><span>프로젝트 <span class="dim">(직접 경비면)</span></span><select name="project_id">${opts(pj.map(p => [p.id, `${p.title} · ${clientName(p.client_id) || '고객사 미지정'}`]), E ? E.project_id : '', '— 회사 공통 —')}</select></label>
       <label class="fld"><span>방법</span><input name="method" list="payMethods2" value="${esc(E ? E.method || '' : '')}" placeholder="계좌이체"><datalist id="payMethods2"><option value="계좌이체"><option value="법인카드"><option value="현금"></datalist></label>
@@ -211,7 +211,7 @@ function exportAcc() {
     ...accts.map(g => { const a = acctOf(g.id); return ['지출', a.name, a.code || '', g.n, g.amt, r1(g.amt, d.R)]; }),
     ['', '지출 합계', '', d.out.length + d.exp.length, d.O + d.E, r1(d.O + d.E, d.R)],
     ['', '순이익', '', '', d.net, r1(d.net, d.R)],
-    [], ['기간', label], ['기준', `${basisName} · 경비는 경비 날짜 기준 · 원화(KRW)만`], ['내려받은 날', today()]];
+    [], ['기간', label], ['기준', `${basisName} · 경비는 경비 날짜 기준 · 원화(KRW)만 · 모든 금액 공급가액(부가세 별도)`], ['내려받은 날', today()]];
   const months = Array.from({ length: 12 }, (_, i) => accData(yr, i + 1, A.basis)), yAll = accData(yr, 0, A.basis);
   const mline = (name, f) => [name, ...months.map(f), f(yAll)];
   const mx = [['계정과목', ...months.map((_, i) => `${i + 1}월`), '합계'], mline(revName, m => m.R),
