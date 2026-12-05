@@ -12,6 +12,7 @@ begin;
 \i supabase/03_project_refs.sql
 \i supabase/04_import.sql
 \i supabase/05_history_company.sql
+\i supabase/06_accounting.sql
 
 -- 테스트 도우미 ------------------------------------------------
 create schema tst;
@@ -41,7 +42,7 @@ grant execute on all functions in schema tst to anon, authenticated;
 -- (로그인 계정 auth.users 는 건드리지 않음)
 truncate public.members, public.clients, public.vendors, public.vendor_accounts, public.projects,
   public.outsourcings, public.project_money, public.project_payments,
-  public.outsourcing_money, public.outsourcing_payments, public.project_refs, public.audit_log;
+  public.outsourcing_money, public.outsourcing_payments, public.project_refs, public.audit_log, public.expenses;
 
 -- 사용자 준비 ---------------------------------------------------
 update public.app_config set owner_email = 'Boss@hangil.test' where id;
@@ -354,6 +355,70 @@ reset role;
 set local role anon;
 select set_config('request.jwt.claims', '', true);
 select tst.ok('비로그인: 변경 이력·회사 정보 차단', tst.fails('select * from public.audit_log') and tst.fails('select * from public.company_profile'));
+reset role;
+
+-- ============ 📒 회계: 계정과목 · 경비 =============
+create temp table acc_t (k text primary key, id bigint);
+grant select, insert on acc_t to authenticated;
+
+set local role authenticated;
+select tst.as_user('staff@hangil.test');
+select tst.ok('직원: 계정과목·경비 안 보임', tst.cnt('select * from public.account_codes') = 0 and tst.cnt('select * from public.expenses') = 0);
+select tst.ok('직원: 경비 입력 차단',
+  tst.fails($q$insert into public.expenses(spent_on, account_id, amount) values (current_date, (select min(id) from public.account_codes), 1000)$q$));
+reset role;
+
+set local role authenticated;
+select tst.as_user('fin@hangil.test');
+select tst.ok('재무: 기본 계정과목 19개 (급여 = 2001)',
+  tst.cnt('select * from public.account_codes') = 19 and (select code from public.account_codes where name = '급여') = '2001');
+insert into public.expenses(spent_on, account_id, amount, payee, memo)
+  values ('2025-01-25', (select id from public.account_codes where name = '임차료'), 1500000, '건물주', '1월 사무실 월세');
+insert into public.expenses(spent_on, account_id, amount, vendor_id, project_id)
+  values ('2025-01-10', (select id from public.account_codes where name = '교통비'), 45000,
+          (select min(id) from public.vendors), (select min(id) from public.projects));
+insert into acc_t select 'free', id from public.expenses where payee = '건물주';
+insert into acc_t select 'proj', id from public.expenses where project_id is not null;
+select tst.ok('재무: 경비 입력 (회사 경비 · 프로젝트 직접 경비)', tst.cnt('select * from public.expenses') = 2);
+select tst.ok('재무: 경비 수정', tst.affected($q$update public.expenses set amount = 1600000 where id = (select id from acc_t where k = 'free')$q$) = 1);
+select tst.ok('재무: 0원 이하 경비 차단',
+  tst.fails($q$insert into public.expenses(spent_on, account_id, amount) values (current_date, (select min(id) from public.account_codes), 0)$q$));
+select tst.ok('재무: 계정과목 추가·수정 차단 (대표만)',
+  tst.fails($q$insert into public.account_codes(name) values ('새과목')$q$)
+  and tst.affected($q$update public.account_codes set name = 'x' where name = '급여'$q$) = 0);
+select tst.ok('이력: 프로젝트 없는 경비도 기록되고 재무가 봄 (1,500,000 → 1,600,000)',
+  (select changes->'amount' = '[1500000, 1600000]'::jsonb and money and project_id is null
+     from public.audit_log where tbl = 'expenses' and op = 'UPDATE' order by id desc limit 1));
+select tst.ok('재무: 경비 삭제 + 삭제 기록', tst.affected($q$delete from public.expenses where id = (select id from acc_t where k = 'proj')$q$) = 1
+  and tst.cnt($q$select * from public.audit_log where tbl = 'expenses' and op = 'DELETE'$q$) = 1);
+insert into public.expenses(spent_on, account_id, amount, project_id)
+  values ('2025-02-03', (select id from public.account_codes where name = '소모품비'), 30000, (select min(id) from public.projects));
+reset role;
+
+set local role authenticated;
+select tst.as_user('staff@hangil.test');
+select tst.ok('직원: 경비 변경 이력 안 보임', tst.cnt($q$select * from public.audit_log where tbl = 'expenses'$q$) = 0);
+reset role;
+
+set local role authenticated;
+select tst.as_user('boss@hangil.test');
+select tst.ok('대표: 계정과목 추가', tst.affected($q$insert into public.account_codes(code, name, sort) values ('2012', '통신비', 130)$q$) = 1);
+select tst.ok('대표: 같은 이름·번호 과목 차단',
+  tst.fails($q$insert into public.account_codes(name) values (' 통신비 ')$q$) and tst.fails($q$insert into public.account_codes(code, name) values ('2012', '다른이름')$q$));
+select tst.ok('대표: 쓰인 과목은 삭제 불가 → 사용 안 함으로', tst.fails($q$delete from public.account_codes where name = '임차료'$q$)
+  and tst.affected($q$update public.account_codes set active = false where name = '임차료'$q$) = 1);
+select tst.ok('대표: 안 쓴 과목 삭제', tst.affected($q$delete from public.account_codes where name = '통신비'$q$) = 1);
+-- 직접 경비가 붙은 프로젝트를 영구 삭제해도 경비는 남음
+insert into acc_t select 'p', project_id from public.expenses where amount = 30000;
+update public.projects set deleted_at = now() where id = (select id from acc_t where k = 'p');
+delete from public.projects where id = (select id from acc_t where k = 'p');
+select tst.ok('프로젝트 영구 삭제 → 경비는 남고 프로젝트 칸만 비워짐',
+  (select count(*) = 1 and bool_and(project_id is null) from public.expenses where amount = 30000));
+reset role;
+
+set local role anon;
+select set_config('request.jwt.claims', '', true);
+select tst.ok('비로그인: 계정과목·경비 차단', tst.fails('select * from public.account_codes') and tst.fails('select * from public.expenses'));
 reset role;
 
 \echo '=== 모든 권한 테스트 통과 — ROLLBACK (DB 변경 없음) ==='

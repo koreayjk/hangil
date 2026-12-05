@@ -478,7 +478,9 @@ async function renderSettings(v) {
       <div class="act"><span class="dim" style="font-size:.76rem;margin-right:auto;align-self:center">${data ? `마지막 수정 ${esc(histTime(data.updated_at))}` : ''}</span>
         <button class="btn pri" type="submit">저장</button></div>
     </form></div>
-    <p class="note">대표·재무가 견적서·정산서를 만들 때 이 정보를 읽습니다. 수정은 대표만 할 수 있습니다.</p></div>`;
+    <p class="note">대표·재무가 견적서·정산서를 만들 때 이 정보를 읽습니다. 수정은 대표만 할 수 있습니다.</p>
+    ${acctSettingsHTML()}</div>`;
+  bindAcctSettings(v);
   $('#cpForm', v).onsubmit = async e => {
     e.preventDefault();
     const f = formData(e.target);
