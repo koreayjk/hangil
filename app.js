@@ -15,7 +15,7 @@ const ROLE_LABEL = { owner: '대표', finance: '재무', staff: '직원' };
 const STATUS_LABEL = { pending: '승인 대기', approved: '승인', rejected: '거절' };
 const VIEWS = {
   list: '📋 리스트', board: '🗂 작업진행', analysis: '📈 분석', money: '💰 매출·정산',
-  clients: '🏢 고객사', vendors: '🤝 외주업체', members: '👥 직원', trash: '🗑 휴지통'
+  clients: '🏢 고객사', vendors: '🤝 외주업체', import: '📥 엑셀 올리기', members: '👥 직원', trash: '🗑 휴지통'
 };
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -252,7 +252,7 @@ function renderChrome() {
   $('#pendingCnt').hidden = !(isOwner() && pend); $('#pendingCnt').textContent = pend;
 }
 function go(view, replace) {
-  if ((view === 'money' && !isFin()) || (['members', 'trash'].includes(view) && !isOwner())) view = 'list';
+  if ((['money', 'import'].includes(view) && !isFin()) || (['members', 'trash'].includes(view) && !isOwner())) view = 'list';
   S.view = view;
   if (replace) history.replaceState(null, '', '#' + view); else history.pushState(null, '', '#' + view);
   renderChrome(); render();
@@ -261,7 +261,7 @@ function render() {
   $$('#nav [data-view]').forEach(b => b.classList.toggle('on', b.dataset.view === S.view));
   $('#viewTitle').textContent = VIEWS[S.view];
   const v = $('#view');
-  ({ list: renderList, board: renderBoard, analysis: renderAnalysis, money: renderMoney, clients: renderClients, vendors: renderVendors, members: renderMembers, trash: renderTrash })[S.view](v);
+  ({ list: renderList, board: renderBoard, analysis: renderAnalysis, money: renderMoney, clients: renderClients, vendors: renderVendors, members: renderMembers, trash: renderTrash, import: v => renderImport(v) })[S.view](v);
 }
 
 /* ---------- 📋 리스트 ---------- */
@@ -889,17 +889,22 @@ function refsSection(pid) {
       <button class="btn pri" type="submit">+ 파일 올리기</button></form>
   </div>`;
 }
+// 파일 하나를 프로젝트 폴더에 올리고 자료 기록을 남김. 실패하면 오류 문구를 돌려줌
+async function uploadOneRef(pid, f, title, memo) {
+  if (f.size > MAX_FILE) return '20MB를 넘어서 올릴 수 없습니다.';
+  const ext = ((f.name.match(/\.[A-Za-z0-9]{1,8}$/) || [''])[0]).toLowerCase();
+  const path = `${pid}/${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}${ext}`;
+  const up = await sb.storage.from(BUCKET).upload(path, f, { contentType: f.type || 'application/octet-stream', upsert: false });
+  if (up.error) return errMsg(up.error);
+  const ins = await sb.from('project_refs').insert({ project_id: pid, kind: 'file', title: title || f.name, file_path: path, file_name: f.name, file_size: f.size, mime: f.type || null, memo: nz(memo) });
+  if (ins.error) { await sb.storage.from(BUCKET).remove([path]); return errMsg(ins.error); }
+  return null;
+}
 async function uploadRefFiles(pid, files, memo) {
   let ok = 0;
   for (const f of files) {
-    if (f.size > MAX_FILE) { toast(`${f.name}: 20MB를 넘어서 올릴 수 없습니다.`, true); continue; }
-    const ext = ((f.name.match(/\.[A-Za-z0-9]{1,8}$/) || [''])[0]).toLowerCase();
-    const path = `${pid}/${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}${ext}`;
-    const up = await sb.storage.from(BUCKET).upload(path, f, { contentType: f.type || 'application/octet-stream', upsert: false });
-    if (up.error) { toast(`${f.name}: ${errMsg(up.error)}`, true); continue; }
-    const ins = await sb.from('project_refs').insert({ project_id: pid, kind: 'file', title: f.name, file_path: path, file_name: f.name, file_size: f.size, mime: f.type || null, memo: nz(memo) });
-    if (ins.error) { await sb.storage.from(BUCKET).remove([path]); toast(`${f.name}: ${errMsg(ins.error)}`, true); continue; }
-    ok++;
+    const e = await uploadOneRef(pid, f, f.name, memo);
+    if (e) toast(`${f.name}: ${e}`, true); else ok++;
   }
   if (ok) toast(`파일 ${ok}개를 올렸습니다.`);
   return ok;

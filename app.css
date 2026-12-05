@@ -242,3 +242,20 @@ tfoot td{font-weight:800;background:rgba(255,255,255,.03);border-top:1px solid v
   .holdrow .card{width:100%}
   .mbody{padding:14px}
 }
+
+/* 📥 엑셀 올리기 */
+.imp-steps{display:grid;gap:18px}
+.imp-step{display:flex;gap:14px;align-items:flex-start}
+.imp-step>b{flex:none;width:28px;height:28px;border-radius:50%;background:var(--acc);color:#1a1a1a;display:grid;place-items:center;font-size:.9rem}
+.imp-step h3{font-size:.95rem;font-weight:800;margin-bottom:4px}
+.imp-step p.dim{font-size:.84rem;margin-bottom:10px}
+.imp-pick{display:grid;grid-template-columns:1fr 1fr;gap:12px;border:1px dashed var(--line2);border-radius:12px;padding:12px}
+.imp-pick.drop{border-color:var(--acc);background:rgba(245,177,76,.08)}
+.imp-msgs{list-style:none;margin:8px 0;padding:10px 12px;border-radius:10px;background:var(--panel2);font-size:.84rem;display:grid;gap:4px;max-height:260px;overflow:auto}
+.imp-msgs.bad{background:rgba(255,122,138,.1);border:1px solid rgba(255,122,138,.35)}
+.imp-msgs.warn{background:rgba(245,177,76,.08);border:1px solid rgba(245,177,76,.3)}
+.imp-dup{display:flex;gap:8px;align-items:center;font-size:.86rem;margin-top:6px;cursor:pointer}
+@media (max-width:720px){.imp-pick{grid-template-columns:1fr}}
+.imp-dup{justify-content:flex-start;width:fit-content}
+.imp-dup input{width:16px;height:16px;padding:0;flex:none;margin:0;accent-color:var(--acc)}
+a.btn{text-decoration:none}

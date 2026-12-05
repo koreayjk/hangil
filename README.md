@@ -17,6 +17,7 @@
 | 🏢 고객사 / 🤝 외주업체 | 재사용 목록. 외주업체 정산 계좌 메모는 대표·재무만 볼 수 있음 | 승인된 직원 전체 (삭제는 대표) |
 | 👥 직원 | 가입 승인·거절, 권한 지정(대표/재무/직원) | 대표 |
 | 🗑 휴지통 | 휴지통으로 옮긴 프로젝트의 복구·영구 삭제 | 대표 |
+| 📥 엑셀 올리기 | 지난 프로젝트를 엑셀 양식으로 한 번에 등록. 수주액·입금·외주·외주 지급·참고 링크·첨부 파일까지. 미리보기에서 오류·중복을 확인한 뒤 올림 | 대표·재무 |
 | 📎 참고 자료 | 프로젝트 상세 안에서 참고 사이트 링크·시안·브리프·계약서 파일을 저장(파일당 20MB, 끌어다 놓기 가능). 작업진행 카드에 📎 개수, 검색에 자료 제목·메모 포함 | 그 프로젝트를 볼 수 있는 직원 (삭제는 올린 본인·대표) |
 
 ## 계산 방식
@@ -44,11 +45,14 @@
 ```
 index.html                 화면 틀
 app.css / app.js           디자인 / 기능
+import.js                  📥 엑셀 올리기 (엑셀 읽기·검사·미리보기)
+templates/hangil-import-template.xlsx  엑셀 올리기 양식 (make_template.py 로 다시 만듦)
 config.js                  Supabase 주소·공개 키 (배포 전에 채움)
 supabase/01_schema.sql     테이블·RLS·뷰·트리거 전체
 supabase/02_owner.sql      대표 이메일 지정 (1회)
 supabase/03_project_refs.sql  참고 자료(링크·파일) 테이블·파일 저장소·권한
-supabase/tests/rls_test.sql         권한 테스트 81개 (psql용, 실행 후 ROLLBACK)
+supabase/04_import.sql        엑셀 올리기 함수 import_projects (전부 등록 또는 전부 취소)
+supabase/tests/rls_test.sql         권한 테스트 92개 (psql용, 실행 후 ROLLBACK)
 supabase/tests/rls_test_editor.sql  같은 테스트의 SQL Editor용 (자동 생성)
 ```
 
@@ -57,10 +61,11 @@ supabase/tests/rls_test_editor.sql  같은 테스트의 SQL Editor용 (자동 �
 Supabase 프로젝트: `brxdxxlxuetgskqbdasc` (주소·공개 키는 `config.js`)
 
 1. **권한 테스트**: `supabase/tests/rls_test_editor.sql` 전체를 붙여 넣고 Run합니다.
-   → `✅ 권한 테스트 81개 모두 통과` 오류가 나오면 성공입니다. 일부러 오류를 내서 모두 되돌리므로 DB에는 아무것도 남지 않습니다.
+   → `✅ 권한 테스트 92개 모두 통과` 오류가 나오면 성공입니다. 일부러 오류를 내서 모두 되돌리므로 DB에는 아무것도 남지 않습니다.
    → `FAIL: ...`이 나오면 멈추고 확인합니다.
 2. **스키마 적용**: `supabase/01_schema.sql` 전체를 붙여 넣고 Run합니다.
 3. **참고 자료 기능**: `supabase/03_project_refs.sql` 전체를 붙여 넣고 Run합니다. (01 다음에 언제 실행해도 되고, 여러 번 실행해도 안전합니다)
+   **엑셀 올리기**: `supabase/04_import.sql`도 같은 방법으로 Run합니다. (03 다음, 여러 번 실행해도 안전)
 4. **대표 지정**: `supabase/02_owner.sql`의 `OWNER@EXAMPLE.COM`을 대표 이메일로 바꿔서 Run합니다. 바꾼 이메일은 이 저장소에 커밋하지 않습니다.
 5. **로그인 주소 설정**: Authentication → URL Configuration
    - Site URL: `https://koreayjk.github.io/hangil/`
@@ -70,3 +75,17 @@ Supabase 프로젝트: `brxdxxlxuetgskqbdasc` (주소·공개 키는 `config.js`
 7. 대표 이메일로 가입하고 메일 인증을 마치면 자동으로 대표·승인 상태가 됩니다. 직원이 가입하면 👥 직원 메뉴에서 승인합니다.
 
 스키마를 바꾸면 `python3 supabase/tests/build_editor_test.py`로 SQL Editor용 테스트 파일을 다시 만듭니다.
+
+## 📥 엑셀 올리기
+
+1. 메뉴 📥 엑셀 올리기 → **양식 내려받기**. 첫 시트 "작성 안내"에 쓰는 법이 있습니다.
+2. 시트별로 적습니다. 프로젝트번호(P1, P2 …)·외주번호(O1 …)는 이 파일 안에서만 쓰는 번호로, 시트끼리 연결하는 데 씁니다.
+   - 프로젝트: 프로젝트명·고객사·담당자·상태·날짜·수주액·통화
+   - 입금: 계약금·중도금·잔금·환불 기록 (한 번 받을 때마다 한 줄)
+   - 외주 / 외주지급: 외주업체·작업 내용·외주비 / 지급 기록
+   - 참고자료: 링크 주소, 또는 첨부할 파일 이름
+3. 작성한 엑셀과 첨부 파일을 함께 선택 → 미리보기에서 미수금·외주비·마진과 오류·경고를 확인 → **올리기**.
+- 번호가 "예시"로 시작하는 줄은 건너뜁니다. 같은 고객사에 같은 프로젝트명이 이미 있으면 기본으로 건너뜁니다.
+- 고객사·외주업체는 이름이 같으면 기존 것에 연결하고, 없으면 새로 만듭니다. 내부 담당자는 가입한 직원 이름과 같아야 연결됩니다.
+- 오류가 하나라도 있으면 올리지 않습니다. 올릴 때는 DB 함수 하나로 처리되어 전부 들어가거나 전부 안 들어갑니다. 첨부 파일만 그 뒤에 따로 올라가며, 실패한 파일은 완료 화면에 표시됩니다.
+- 양식의 칸 이름을 바꾸면 `import.js`의 `IMPORT_SHEETS`와 `templates/make_template.py`를 같이 고칩니다.

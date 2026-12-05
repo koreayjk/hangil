@@ -10,6 +10,7 @@ set client_min_messages = notice;
 begin;
 \i supabase/01_schema.sql
 \i supabase/03_project_refs.sql
+\i supabase/04_import.sql
 
 -- 테스트 도우미 ------------------------------------------------
 create schema tst;
@@ -238,6 +239,62 @@ select tst.ok('대표: 휴지통에서 영구삭제', tst.affected('delete from 
 select tst.ok('영구삭제 시 외주·금액도 함께 삭제',
   tst.cnt('select * from public.outsourcings') = 0 and tst.cnt('select * from public.project_payments') = 0);
 select tst.ok('영구삭제 시 자료 기록도 삭제', tst.cnt('select * from public.project_refs') = 0);
+reset role;
+
+-- ============ 엑셀 올리기 (import_projects) =============
+create temp table imp_json as select $j${
+ "projects":[
+  {"key":"P1","client":"  가나식품 ","title":"지난 캠페인","status":"완료","ordered_on":"2025-10-21","done_on":"2025-11-30","amount":"2750000","currency":"KRW"},
+  {"key":"P2","client":"새고객사","title":"홈페이지 관리","status":"진행","ordered_on":"2025-11-01","amount":"330000"}],
+ "payments":[
+  {"project_key":"P1","kind":"계약금","paid_on":"2025-10-21","amount":"1100000"},
+  {"project_key":"P1","kind":"중도금","paid_on":"2025-11-15","amount":"550000"}],
+ "outsourcings":[{"key":"O1","project_key":"P1","vendor":"디자인랩","task":"디자인","cost":"800000"},
+                 {"key":"O2","project_key":"P1","vendor":"새외주처","task":"개발","cost":"500000"}],
+ "out_payments":[{"out_key":"O1","paid_on":"2025-11-01","amount":"300000"}],
+ "links":[{"project_key":"P1","url":"https://example.com/ref","title":"참고"}]
+}$j$::jsonb j;
+grant select on imp_json to authenticated;
+
+set local role anon;
+select set_config('request.jwt.claims', '', true);
+select tst.ok('비로그인: 엑셀 올리기 차단', tst.fails('select public.import_projects((select j from imp_json))'));
+reset role;
+set local role authenticated;
+select tst.as_user('staff@hangil.test');
+select tst.ok('직원: 엑셀 올리기 차단(금액 포함)', tst.fails('select public.import_projects((select j from imp_json))'));
+select tst.ok('직원: 차단 후 아무것도 안 생김', tst.cnt('select * from public.projects') = 0);
+reset role;
+
+set local role authenticated;
+select tst.as_user('fin@hangil.test');
+select tst.ok('엑셀: 없는 프로젝트번호 → 전체 취소',
+  tst.fails($q$select public.import_projects('{"projects":[{"key":"P1","title":"a","ordered_on":"2025-01-01"}],"payments":[{"project_key":"P9","amount":"1","paid_on":"2025-01-01"}]}')$q$)
+  and tst.cnt('select * from public.projects') = 0);
+select tst.ok('엑셀: 0원 입금 → 전체 취소',
+  tst.fails($q$select public.import_projects('{"projects":[{"key":"P1","title":"a","ordered_on":"2025-01-01"}],"payments":[{"project_key":"P1","amount":"0","paid_on":"2025-01-01"}]}')$q$)
+  and tst.cnt('select * from public.projects') = 0 and tst.cnt('select * from public.clients') = 1);
+select tst.ok('엑셀: javascript: 링크 → 전체 취소',
+  tst.fails($q$select public.import_projects('{"projects":[{"key":"P1","title":"a","ordered_on":"2025-01-01"}],"links":[{"project_key":"P1","url":"javascript:alert(1)"}]}')$q$)
+  and tst.cnt('select * from public.projects') = 0);
+create temp table imp_res as select public.import_projects((select j from imp_json)) r;
+select tst.ok('엑셀: 재무가 올리기 → 프로젝트 2·외주 2·입금 2·지급 1·링크 1',
+  (select (r->>'payments')::int = 2 and (r->>'outsourcing_count')::int = 2 and (r->>'out_payments')::int = 1 and (r->>'links')::int = 1 from imp_res)
+  and tst.cnt('select * from public.projects') = 2);
+select tst.ok('엑셀: 같은 이름 고객사·업체는 재사용, 새 이름만 생성(고객 1·업체 1)',
+  (select (r->>'clients_created')::int = 1 and (r->>'vendors_created')::int = 1 from imp_res)
+  and tst.cnt('select * from public.clients') = 2 and tst.cnt('select * from public.vendors') = 3);
+select tst.ok('엑셀: 미수금·외주 미지급·마진 바로 계산',
+  (select receivable = 1100000 and out_cost = 1300000 and out_unpaid = 1000000 and margin = 1450000
+     from public.project_finance f join public.projects p on p.id = f.project_id where p.title = '지난 캠페인'));
+select tst.ok('엑셀: 상태·날짜·작성자 기록',
+  (select status = '완료' and ordered_on = '2025-10-21' and done_on = '2025-11-30' and created_by = auth.uid()
+     from public.projects where title = '지난 캠페인'));
+reset role;
+set local role authenticated;
+select tst.as_user('staff@hangil.test');
+select tst.ok('직원: 올린 프로젝트는 보이지만 금액은 안 보임',
+  tst.cnt('select * from public.projects') = 2 and tst.cnt('select * from public.project_money') = 0);
 reset role;
 
 \echo '=== 모든 권한 테스트 통과 — ROLLBACK (DB 변경 없음) ==='
