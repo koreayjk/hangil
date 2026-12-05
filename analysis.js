@@ -177,6 +177,90 @@ function eqPanel(A) {
       : `<p>⚠ ${adv[0]}</p><ul>${adv.slice(1).map(x => `<li>${x}</li>`).join('')}</ul>`}</div></div></div>`;
 }
 
+/* ---------- 💼 대표 핵심 지표 (기준일 D = 선택한 해의 끝, 올해면 오늘) ----------
+ *  · 월 고정비 = 최근 3개월 (판매비와관리비 + 영업외비용 − 감가상각 · 상각 · 대손처럼 현금이 안 나가는 비용) ÷ 3
+ *  · 현금으로 버티는 기간 = (현금 + 단기금융상품) ÷ 월 고정비  → 매출이 끊겨도 몇 달 버티나
+ *  · 손익분기 월 매출 = 월 고정비 ÷ 매출총이익률(최근 12개월)
+ *  · 받을 돈 기간별 = 매출로 잡혔는데 아직 안 들어온 돈을 매출로 잡힌 날부터 센 날수로 (세금계산서 기준은 발행분별로, 먼저 발행한 것부터 입금된 것으로) */
+const monthEnd = (y, m) => new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);   // m: 1~12
+const AGE = [[30, '30일 이내'], [60, '31~60일'], [90, '61~90일'], [Infinity, '90일 넘음']];
+function arAging(D, basis) {
+  const b = basis === 'cash' ? 'accrual' : basis, { rev } = recogTo(D, b), pmap = by(S.projects, 'id'), paid = {}, items = [];
+  for (const x of S.pays) if (x.paid_on <= D) paid[x.project_id] = (paid[x.project_id] || 0) + (x.kind === '환불' ? -1 : 1) * Number(x.amount);
+  for (const [k, r] of Object.entries(rev)) {
+    const pid = Number(k), p = pmap[pid], left = r - (paid[pid] || 0);
+    if (!p || left <= 0) continue;
+    if (b === 'invoice') {
+      let cover = paid[pid] || 0, rest = left;
+      const inv = (S.invs || []).filter(x => x.project_id === pid && x.issued_on <= D).sort((a, c) => a.issued_on.localeCompare(c.issued_on) || a.id - c.id);
+      const parts = [];
+      for (const x of inv) {   // 먼저 발행한 것부터 입금으로 갚은 것으로 봄 (수정세금계산서 음수는 앞의 발행분을 줄임)
+        const a = Number(x.amount);
+        if (a < 0) { let m = -a; while (m > 0 && parts.length) { const t = parts[parts.length - 1], d = Math.min(m, t.amt); t.amt -= d; m -= d; if (!t.amt) parts.pop(); } continue; }
+        parts.push({ amt: a, since: x.issued_on });
+      }
+      for (const t of parts) { const d = Math.min(cover, t.amt); t.amt -= d; cover -= d; }
+      for (const t of parts.filter(t => t.amt > 0).reverse()) { const a = Math.min(t.amt, rest); if (a > 0) { items.push({ p, amt: a, since: t.since }); rest -= a; } }
+    } else items.push({ p, amt: left, since: b === 'done' ? doneDate(p) : p.ordered_on });
+  }
+  for (const it of items) { it.days = Math.max(0, daysBetween(it.since, D)); it.bk = AGE.findIndex(([n]) => it.days <= n); }
+  items.sort((a, c) => c.days - a.days || c.amt - a.amt);
+  const total = sum(items, x => x.amt), bk = AGE.map((_, i) => sum(items.filter(x => x.bk === i), x => x.amt)), over60 = bk[2] + bk[3];
+  return { D, items, total, bk, over60, share60: total ? over60 / total : 0 };
+}
+function ceoOf(D, basis) {
+  let y = +D.slice(0, 4), m = +D.slice(5, 7);
+  if (D !== monthEnd(y, m)) { m--; if (!m) { m = 12; y--; } }          // 이번 달이 안 끝났으면 지난달까지
+  const to3 = monthEnd(y, m); let fy = y, fm = m - 2; if (fm < 1) { fm += 12; fy--; }
+  const from3 = `${fy}-${pad2(fm)}-01`, I3 = isOf(from3, to3, basis);
+  const from12 = nextDay(`${+D.slice(0, 4) - 1}-${D.slice(5) === '02-29' ? '02-28' : D.slice(5)}`), I12 = isOf(from12, D, basis);
+  const NON_CASH = ['depr', 'amort', 'bad_debt'], byAcct = {};
+  for (const x of I3.d.exp) {
+    const a = acctOf(x.account_id), c = a.pl_class || 'sga';
+    if (!((c === 'sga' && !x.pid) || c === 'nonop_exp') || NON_CASH.includes(a.tag)) continue;
+    byAcct[a.name] = (byAcct[a.name] || 0) + x.amt / 3;
+  }
+  const fixed = sum(Object.values(byAcct), v => v), top = Object.entries(byAcct).sort((a, b) => b[1] - a[1]);
+  const gm = I12.sales > 0 ? I12.gross / I12.sales : null, sales3 = I3.sales / 3, bep = fixed > 0 && gm > 0 ? fixed / gm : null;
+  const bal = lastBalOn(D), E = bal ? bsOf(bal, basis) : null;
+  const cash = E ? E.cash + (Number(bal.st_invest) || 0) : null, net = E ? cash + E.ar - E.ap : null;
+  return { D, basis, from3, to3, from12, I3, I12, fixed, top, gm, sales3, bep, E, cash, net,
+    runway: E && fixed > 0 ? cash / fixed : null, runway2: E && fixed > 0 ? net / fixed : null,
+    stale: E ? daysBetween(E.as_of, D) : null, ag: arAging(D, basis) };
+}
+const lvRunway = v => v == null ? 'na' : v >= 6 ? 'good' : v >= 3 ? 'warn' : 'bad';
+const lvBep = C => C.bep == null ? (C.gm != null && C.gm <= 0 ? 'bad' : 'na') : C.sales3 >= C.bep ? 'good' : C.sales3 >= C.bep * 0.8 ? 'warn' : 'bad';
+const lvAge = A => !A.total ? 'good' : A.share60 <= 0.1 ? 'good' : A.share60 <= 0.3 ? 'warn' : 'bad';
+const mo1 = v => v.toFixed(1) + '개월';
+function ceoPanel(C) {
+  const ym = d => d.slice(0, 7).replace('-', '.'), pctOf = (a, b) => b ? Math.round(a / b * 100) + '%' : '—', A = C.ag;
+  const rw = C.runway == null ? (C.E ? '고정비 기록 없음' : '잔액 필요') : mo1(C.runway);
+  const cards = [
+    [lvRunway(C.runway), '💰 현금으로 버티는 기간', rw, C.E ? (C.fixed > 0
+      ? `매출이 끊겨도 · 현금 ${fmtMoney(C.cash)} ÷ 월 고정비<br>받을 돈 받고 줄 돈 주면 <b>${mo1(C.runway2)}</b>`
+      : `현금 ${fmtMoney(C.cash)} · 경비 기록이 있어야 계산`) : '재무상태 잔액에 현금을 넣으면 계산'],
+    ['info', '🏢 월 고정비', fmtMoney(Math.round(C.fixed)), C.top.length ? C.top.slice(0, 3).map(([n, v]) => `${esc(n)} ${fmtMoney(Math.round(v))}`).join(' · ') : '최근 3개월 경비 기록 없음'],
+    [lvBep(C), '⚖ 손익분기 월 매출', C.bep == null ? (C.gm != null && C.gm <= 0 ? '이익 안 남음' : '—') : fmtMoney(Math.round(C.bep)),
+      C.gm == null ? '최근 12개월 매출이 있어야 계산' : `매출총이익률 ${(C.gm * 100).toFixed(1)}% · 최근 월평균 매출 ${fmtMoney(Math.round(C.sales3))}${C.bep ? ` (손익분기의 ${pctOf(C.sales3, C.bep)})` : ''}`],
+    [lvAge(A), '📬 받을 돈 (미수금)', fmtMoney(A.total), A.total ? `60일 넘은 것 ${fmtMoney(A.over60)} (${pctOf(A.over60, A.total)}) · ${A.items.length}건` : '밀린 미수금 없음']
+  ];
+  const tips = [];
+  if (C.runway != null && C.runway < 3) tips.push(`현금이 월 고정비의 ${mo1(C.runway)}치뿐입니다. 보통 3~6개월치를 비상금으로 둡니다 — 미수금 회수 · 지출 시기 조정을 먼저 보세요.`);
+  if (C.bep && C.sales3 < C.bep) tips.push(`최근 월평균 매출이 손익분기보다 ${fmtMoney(Math.round(C.bep - C.sales3))} 적습니다. 이 상태면 매달 고정비를 다 못 벌어 현금이 줄어듭니다.`);
+  if (A.over60 > 0) tips.push(`60일 넘게 못 받은 돈이 ${fmtMoney(A.over60)}입니다. 아래 목록부터 연락해 보세요.`);
+  if (C.E && C.stale > 45) tips.push(`현금은 ${esc(C.E.as_of)} 잔액 기준입니다(${C.stale}일 전). 최근 잔액을 넣으면 더 정확합니다.`);
+  const bar = A.total ? `<div class="bsbar age">${A.bk.map((v, i) => v > 0 ? `<span class="a${i}" style="flex:${v}" title="${AGE[i][1]} ${fmtMoney(v)}">${v / A.total >= 0.12 ? `${AGE[i][1]} ${Math.round(v / A.total * 100)}%` : ''}</span>` : '').join('')}</div>` : '';
+  const list = A.items.length ? `<div class="tblwrap"><table class="mini fa-age"><thead><tr><th>프로젝트</th><th>고객사</th><th class="r">받을 돈</th><th>매출로 잡힌 날</th><th class="r">지난 날</th></tr></thead><tbody>
+    ${A.items.slice(0, 8).map(x => `<tr class="click a${x.bk}" data-pid="${x.p.id}"><td>${esc(x.p.title)}</td><td class="dim">${esc(clientName(x.p.client_id))}</td><td class="r num">${fmtMoney(x.amt)}</td><td class="num dim">${esc(x.since)}</td><td class="r num"><b>${x.days}일</b></td></tr>`).join('')}
+    </tbody></table></div>${A.items.length > 8 ? `<p class="dim" style="font-size:.78rem;margin-top:6px">외 ${A.items.length - 8}건 · 엑셀에 전체 목록</p>` : ''}` : '';
+  return `<div class="panel ceo" id="ceoPanel"><h3>💼 대표 핵심 지표 <span class="dim">${esc(C.D)} 기준 · 고정비 · 월평균 매출은 최근 3개월(${ym(C.from3)} ~ ${ym(C.to3)}) · ${BASES[C.basis].name}</span></h3>
+    <div class="fa-grades ceo-cards">${cards.map(([lv, l, n, s]) => `<div class="fa-grade ${lv}"><div class="l">${l}</div><div class="n">${n}</div><div class="s">${s}</div></div>`).join('')}</div>
+    ${tips.length ? `<div class="fa-find"><ul>${tips.map(t => `<li>⚠ ${t}</li>`).join('')}</ul></div>` : ''}
+    ${A.total ? `<div class="ceo-age"><b>받을 돈 기간별</b> <span class="dim">매출로 잡힌 날부터 ${esc(C.D)}까지 · 세금계산서 기준이면 발행일부터</span>${bar}
+      <div class="age-legend">${AGE.map(([, l], i) => `<span><i class="a${i}"></i>${l} <b>${fmtMoney(A.bk[i])}</b></span>`).join('')}</div>${list}</div>` : ''}
+  </div>`;
+}
+
 /* ---------- 판정 ---------- */
 const hi = (g, w) => v => v >= g ? 'good' : v >= w ? 'warn' : 'bad';      // 높을수록 좋음
 const lo = (g, w) => v => v <= g ? 'good' : v <= w ? 'warn' : 'bad';      // 낮을수록 좋음
@@ -401,7 +485,7 @@ function renderFa(v) {
   if (S.accOff) { v.innerHTML = `<div class="empty">${esc(NEED_06)}</div>`; return; }
   if (S.faOff || !hasPL()) { v.innerHTML = `<div class="empty">${esc(NEED_07)}</div>`; return; }
   faBasis();
-  const F = S.fa, A = faCompute(F.year, F.basis), dg = faDiag(A), sm = faSummary(A);
+  const F = S.fa, A = faCompute(F.year, F.basis), dg = faDiag(A), sm = faSummary(A), C = ceoOf(A.P.to, F.basis);
   const years = [...new Set([String(new Date().getFullYear()), ...S.projects.map(p => p.ordered_on.slice(0, 4)), ...S.projects.filter(p => p.done_on).map(p => p.done_on.slice(0, 4)), ...(S.invs || []).map(x => x.issued_on.slice(0, 4)), ...S.pays.map(x => x.paid_on.slice(0, 4)),
     ...S.exps.map(e => e.spent_on.slice(0, 4)), ...(S.bals || []).map(b => b.as_of.slice(0, 4))])].filter(y => y <= String(new Date().getFullYear())).sort().reverse();
   const head = `<div class="filters">
@@ -423,7 +507,7 @@ function renderFa(v) {
   const body = F.tab === 'bs'
     ? bsStatement(A) + eqPanel(A) + ['liq', 'lev', 'cap', 'comp'].map(g => ratioTable(A, g)).join('') + balPanel()
     : isStatement(A) + isMonthly(A) + ['prof', 'act', 'prod', 'grow'].map(g => ratioTable(A, g)).join('');
-  v.innerHTML = head + `<div class="stack">${diag}${tabs}${body}<p class="note">지표 · 산식 · 목표비율은 신용분석 교재(3장 재무상태표 분석 · 4장 손익계산서 분석) 기준입니다. 목표비율이 없는 수익성은 적자 여부와 전년 대비 추세로, 매출채권회수기간 · 성장성은 일반적인 참고 기준으로 판정했습니다. 업종(광고 · 마케팅 대행) 평균과의 비교는 아닙니다.</p></div>`;
+  v.innerHTML = head + `<div class="stack">${diag}${ceoPanel(C)}${tabs}${body}<p class="note">지표 · 산식 · 목표비율은 신용분석 교재(3장 재무상태표 분석 · 4장 손익계산서 분석) 기준입니다. 목표비율이 없는 수익성은 적자 여부와 전년 대비 추세로, 매출채권회수기간 · 성장성은 일반적인 참고 기준으로 판정했습니다. 업종(광고 · 마케팅 대행) 평균과의 비교는 아닙니다.</p></div>`;
   bindFa(v);
 }
 
@@ -517,6 +601,7 @@ function bindFa(v) {
   $$('[data-fabasis] [data-b]', v).forEach(b => b.onclick = () => { S.fa.basis = b.dataset.b; renderFa(v); });
   $$('[data-fatab] [data-t]', v).forEach(b => b.onclick = () => { S.fa.tab = b.dataset.t; renderFa(v); });
   $('[data-xls=fa]', v).onclick = exportFa;
+  $$('#ceoPanel [data-pid]', v).forEach(r => r.onclick = () => projectModal(Number(r.dataset.pid)));
   const add = $('[data-baladd]', v); if (add) add.onclick = () => { S.fa.edit = 'new'; renderFa(v); $('#balPanel', v).scrollIntoView({ block: 'start' }); };
   $$('[data-baledit]', v).forEach(b => b.onclick = () => { S.fa.edit = Number(b.dataset.baledit); renderFa(v); $('#balPanel', v).scrollIntoView({ block: 'start' }); });
   $$('[data-baldel]', v).forEach(b => b.onclick = async () => {
@@ -568,8 +653,23 @@ function exportFa() {
   const y = A.P.y, ms = Array.from({ length: 12 }, (_, i) => isOf(`${y}-${pad2(i + 1)}-01`, `${y}-${pad2(i + 1)}-31`, F.basis));
   const mx = [['과목', ...ms.map((_, i) => `${i + 1}월`), '합계'], ...[['매출액', 'sales'], ['매출원가', 'cogs'], ['매출총이익', 'gross'], ['판매비와관리비', 'sga'], ['영업이익', 'op'],
     ['영업외수익', 'nonopInc'], ['영업외비용', 'nonopExp'], ['법인세비용', 'tax'], ['당기순이익', 'net']].map(([l, k]) => [l, ...ms.map(m => m[k]), I[k]])];
+  const C = ceoOf(A.P.to, F.basis), AG = C.ag, r1v = v => v == null ? '' : Math.round(v * 10) / 10, rw = v => v == null ? '' : Math.round(v);
+  const ceo = [['지표', '값', '판정', '설명'],
+    ['현금으로 버티는 기간(개월)', r1v(C.runway), LV[lvRunway(C.runway)], `(현금 + 단기금융상품) ÷ 월 고정비 · 잔액 ${C.E ? C.E.as_of : '없음'}`],
+    ['받을 돈 받고 줄 돈 주면(개월)', r1v(C.runway2), '', '(현금 + 매출채권 − 매입채무) ÷ 월 고정비'],
+    ['현금 + 단기금융상품', rw(C.cash), '', ''],
+    ['월 고정비', rw(C.fixed), '', `최근 3개월(${C.from3} ~ ${C.to3}) 판관비 + 영업외비용 − 감가상각 등 ÷ 3`],
+    ...C.top.map(([n, v]) => [`  ${n}`, rw(v), '', '월평균']),
+    ['매출총이익률(%)', C.gm == null ? '' : r1(C.gm * 100), '', `최근 12개월(${C.from12} ~ ${C.D})`],
+    ['손익분기 월 매출', rw(C.bep), LV[lvBep(C)], '월 고정비 ÷ 매출총이익률'],
+    ['최근 월평균 매출', rw(C.sales3), '', '최근 3개월 ÷ 3'],
+    ['받을 돈 (미수금)', AG.total, LV[lvAge(AG)], `${C.D} 기준`],
+    ...AGE.map(([, l], i) => [`  ${l}`, AG.bk[i], '', '']),
+    [], ['받을 돈 목록', '금액', '지난 날', '프로젝트 · 고객사 · 매출로 잡힌 날'],
+    ...AG.items.map(x => [x.p.title, x.amt, x.days, `${clientName(x.p.client_id)} · ${x.since}`])];
   saveBook([
     ['종합 진단', diag, { numCols: [2, 3], widths: [16, 14, 14, 10] }],
+    ['대표 지표', ceo, { numCols: [1], widths: [30, 16, 10, 60] }],
     ['재무상태표', bsRows, { numCols: [1, 2, 3], widths: [20, 16, 16, 16] }],
     ['손익계산서', isRows, { numCols: [1, 3], pctCols: [2, 4], widths: [22, 16, 12, 16, 12] }],
     ['재무비율', rt, { widths: [16, 22, 40, 6, 12, 12, 20, 8, 60] }],

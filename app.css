@@ -373,3 +373,17 @@ tr.editing td{background:rgba(245,177,76,.08)}
 .eq-why ul{margin:8px 0 0 18px;display:grid;gap:5px}
 .eq-why .neg{color:var(--err)}
 @media (max-width:720px){ .eq-grid{grid-template-columns:1fr} }
+
+/* 💼 대표 핵심 지표 */
+.ceo-cards{grid-template-columns:repeat(4,minmax(0,1fr))}
+.fa-grade.info{border-top-color:var(--blue)} .fa-grade.info .n{color:var(--ink)}
+.ceo-cards .fa-grade .s{margin-top:4px;line-height:1.5}
+.ceo-age{margin-top:16px;font-size:.86rem}
+.bsbar.age{margin-top:8px}
+.bsbar .a0,.age-legend .a0{background:rgba(86,211,155,.55)} .bsbar .a1,.age-legend .a1{background:rgba(122,170,255,.55)}
+.bsbar .a2,.age-legend .a2{background:rgba(232,189,114,.65)} .bsbar .a3,.age-legend .a3{background:rgba(255,122,138,.7)}
+.age-legend{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:8px;font-size:.78rem;color:var(--muted)}
+.age-legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px;vertical-align:-1px}
+.fa-age tr.a3 td:last-child{color:var(--err)} .fa-age tr.a2 td:last-child{color:var(--warn)}
+@media(max-width:820px){ .ceo-cards{grid-template-columns:repeat(2,minmax(0,1fr))} }
+@media(max-width:420px){ .ceo-cards{grid-template-columns:1fr} }
