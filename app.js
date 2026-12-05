@@ -15,7 +15,7 @@ const ROLE_LABEL = { owner: '대표', finance: '재무', staff: '직원' };
 const STATUS_LABEL = { pending: '승인 대기', approved: '승인', rejected: '거절' };
 const VIEWS = {
   list: '📋 리스트', board: '🗂 작업진행', analysis: '📈 분석', money: '💰 매출·정산',
-  clients: '🏢 고객사', vendors: '🤝 외주업체', import: '📥 엑셀 올리기', members: '👥 직원', trash: '🗑 휴지통'
+  clients: '🏢 고객사', vendors: '🤝 외주업체', import: '📥 엑셀 올리기', members: '👥 직원', trash: '🗑 휴지통', settings: '⚙ 설정'
 };
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -96,7 +96,7 @@ function openModal(title, html, size = '') {
   document.body.style.overflow = 'hidden';
   return $('#mBody');
 }
-function closeModal() { $('#modal').hidden = true; document.body.style.overflow = ''; S.openPid = null; }
+function closeModal() { $('#modal').hidden = true; document.body.style.overflow = ''; S.openPid = null; S.histOpen = null; }
 function opts(list, sel, blank) {
   return (blank != null ? `<option value="">${esc(blank)}</option>` : '') +
     list.map(o => { const [v, l] = Array.isArray(o) ? o : [o, o]; return `<option value="${esc(v)}"${String(v) === String(sel ?? '') ? ' selected' : ''}>${esc(l)}</option>`; }).join('');
@@ -252,7 +252,7 @@ function renderChrome() {
   $('#pendingCnt').hidden = !(isOwner() && pend); $('#pendingCnt').textContent = pend;
 }
 function go(view, replace) {
-  if ((['money', 'import'].includes(view) && !isFin()) || (['members', 'trash'].includes(view) && !isOwner())) view = 'list';
+  if ((['money', 'import'].includes(view) && !isFin()) || (['members', 'trash', 'settings'].includes(view) && !isOwner())) view = 'list';
   S.view = view;
   if (replace) history.replaceState(null, '', '#' + view); else history.pushState(null, '', '#' + view);
   renderChrome(); render();
@@ -261,7 +261,7 @@ function render() {
   $$('#nav [data-view]').forEach(b => b.classList.toggle('on', b.dataset.view === S.view));
   $('#viewTitle').textContent = VIEWS[S.view];
   const v = $('#view');
-  ({ list: renderList, board: renderBoard, analysis: renderAnalysis, money: renderMoney, clients: renderClients, vendors: renderVendors, members: renderMembers, trash: renderTrash, import: v => renderImport(v) })[S.view](v);
+  ({ list: renderList, board: renderBoard, analysis: renderAnalysis, money: renderMoney, clients: renderClients, vendors: renderVendors, members: renderMembers, trash: renderTrash, import: v => renderImport(v), settings: v => renderSettings(v) })[S.view](v);
 }
 
 /* ---------- 📋 리스트 ---------- */
@@ -292,6 +292,7 @@ function renderList(v) {
     <select data-f="status" aria-label="상태">${opts([['', '상태 전체'], ['open', '진행 중 (완료·취소 제외)'], ['late', '⚠ 지연'], ...STATUSES], f.status)}</select>
     <span class="dates">수주일 <input type="date" data-f="from" value="${esc(f.from)}" aria-label="수주일 시작"> ~ <input type="date" data-f="to" value="${esc(f.to)}" aria-label="수주일 끝"></span>
     ${f.q || f.client || f.manager || f.status !== 'open' || f.from || f.to ? '<button class="lnk" data-reset>필터 초기화</button>' : ''}
+    <button class="btn sm xls" type="button" data-xls="list" title="지금 보이는 프로젝트를 엑셀로 내려받기">⬇ 엑셀</button>
   </div>
   ${fin ? listSummary(rows) : ''}
   <div class="tblwrap"><table>
@@ -320,6 +321,7 @@ function renderList(v) {
     if (el.dataset.f === 'q') { renderListRows(); return; }
     renderList(v);
   }));
+  $('[data-xls=list]', v).onclick = exportList;
   const r = $('[data-reset]', v); if (r) r.onclick = () => { S.f = { q: '', client: '', manager: '', status: 'open', from: '', to: '' }; renderList(v); };
   $$('tr[data-pid]', v).forEach(tr => tr.onclick = () => projectModal(Number(tr.dataset.pid)));
 }
@@ -548,12 +550,14 @@ function renderMoney(v) {
       inn: sum(pays.filter(x => x.paid_on.startsWith(mo)), signed), out: sum(opays.filter(x => x.paid_on.startsWith(mo)), x => x.amount) };
   });
   const F = n => fmtMoney(n, cur);
+  S.mx = { cur, year: S.year, yl, yAmount, yCost, yIn, yOut, recv, unpaid, recvSum, unpaidSum, mrows };   // ⬇ 엑셀 (extras.js)
 
   v.innerHTML = `
   <div class="filters">
     <select data-year aria-label="연도">${opts(years.map(y => [y, y + '년']), S.year)}</select>
     ${curPicker()}
     <span class="dim" style="font-size:.8rem">수주·외주비·마진 = 수주일 기준 · 입금·지급 = 실제 날짜 기준 · 취소 건 제외</span>
+    <button class="btn sm xls" type="button" data-xls="money" title="요약·미수금·외주 미지급·월별을 엑셀로 내려받기">⬇ 엑셀</button>
   </div>
   <div class="cards">
     <div class="kpi acc"><div class="l">${S.year}년 수주액</div><div class="n">${F(yAmount)}</div><div class="s">${yl.length}건</div></div>
@@ -598,6 +602,7 @@ function renderMoney(v) {
   </div>`;
   $('[data-year]', v).onchange = e => { S.year = e.target.value; renderMoney(v); };
   bindCur(v, renderMoney);
+  $('[data-xls=money]', v).onclick = exportMoney;
   $$('tr[data-pid]', v).forEach(tr => tr.onclick = e => { if (e.target.closest('button')) return; projectModal(Number(tr.dataset.pid)); });
   $$('[data-quickpay]', v).forEach(b => b.onclick = () => projectModal(Number(b.dataset.quickpay), false, 'pay'));
   $$('[data-quickopay]', v).forEach(b => b.onclick = () => { const o = S.outs.find(x => x.id === Number(b.dataset.quickopay)); projectModal(o.project_id, false, 'opay-' + o.id); });
@@ -638,7 +643,7 @@ function projectModal(pid, keepScroll, focus) {
   if (!isNew) {
     if (fin) {
       const pays = S.pays.filter(y => y.project_id === pid);
-      html += `<div class="sect" id="secPay"><h3>💰 수주액 · 입금 <span class="spacer"></span><span class="dim" style="font-weight:500;font-size:.78rem">대표·재무만 보입니다</span></h3>
+      html += `<div class="sect" id="secPay"><h3>💰 수주액 · 입금 <span class="dim" style="font-weight:500;font-size:.78rem">대표·재무만 보입니다</span>${docButtons(pid)}</h3>
         <div class="chips">
           <div class="chip">수주액<b>${fmtMoney(x.amount, cur)}</b></div>
           <div class="chip">입금 합계<b>${fmtMoney(x.paid, cur)}</b></div>
@@ -704,6 +709,7 @@ function projectModal(pid, keepScroll, focus) {
         </form></details>
     </div>`;
     html += refsSection(pid);
+    html += histSection(pid);
     if (isOwner()) {
       html += `<div class="foot-act">${trashed
         ? `<button class="btn" type="button" data-restore>↩ 복구</button><button class="btn danger" type="button" data-purge>영구 삭제</button>`
@@ -837,6 +843,7 @@ function bindProjectModal(body, p, isNew, cur) {
   });
   $$('[data-editos]', body).forEach(b => b.onclick = () => editOutsourcing(Number(b.dataset.editos)));
   bindRefs(body, pid);
+  bindExtras(body, pid);
 
   const tr = $('[data-trash]', body);
   if (tr) tr.onclick = async () => {

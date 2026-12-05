@@ -192,8 +192,12 @@ function renderImport(v) {
         <p class="note">${IMP.wbName ? `📊 <b>${esc(IMP.wbName)}</b>` : '엑셀 파일을 이 칸에 끌어다 놓아도 됩니다.'}${IMP.files.length ? ` · 📎 첨부 ${IMP.files.length}개` : ''}</p></div></div>
     </div>
     ${IMP.result ? resultHTML() : P ? previewHTML(P) : ''}
+    <div class="panel"><h3>💾 현재 데이터 전체 내려받기 <span class="dim">백업용 · 위 양식과 칸이 같아 그대로 다시 올릴 수 있음</span></h3>
+      <p class="dim" style="font-size:.86rem;margin-bottom:10px">프로젝트 · 입금 · 외주 · 외주지급 · 참고자료(링크와 파일 이름)를 한 파일로 받습니다. 첨부 파일 자체와 휴지통 프로젝트는 빠집니다.</p>
+      <button class="btn" type="button" data-xls="backup">⬇ 전체 백업 (.xlsx)</button></div>
   </div>`;
   bindImport(v);
+  $('[data-xls=backup]', v).onclick = exportBackup;
 }
 function previewHTML(P) {
   const F = n => fmtMoney(n, 'KRW');

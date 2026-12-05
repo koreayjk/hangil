@@ -1,7 +1,7 @@
 -- ============================================================
 -- rls_test_editor.sql — Supabase SQL Editor 에 통째로 붙여 넣고 Run (자동 생성 파일, 직접 고치지 말 것)
 -- 결과 읽는 법:
---   "✅ 권한 테스트 92개 모두 통과" 오류가 나오면 성공 (일부러 오류를 내서 전부 되돌림 → DB 변경 없음)
+--   "✅ 권한 테스트 112개 모두 통과" 오류가 나오면 성공 (일부러 오류를 내서 전부 되돌림 → DB 변경 없음)
 --   "FAIL: ..." 오류가 나오면 그 항목이 실패한 것 (역시 전부 되돌려짐)
 -- ============================================================
 -- ============================================================
@@ -635,6 +635,121 @@ grant  execute on function public.import_projects(jsonb) to authenticated;
 
 notify pgrst, 'reload schema';
 
+-- ============================================================
+-- 05_history_company.sql — 변경 이력 + 회사 정보(견적서·정산서에 들어감)
+-- 실행 위치: Supabase SQL Editor (01·03·04 적용 후). 여러 번 실행해도 안전합니다.
+--
+--  1) audit_log: 프로젝트·금액·입금·외주·지급·참고 자료가 바뀔 때마다 서버가 자동으로 기록
+--     · 누가(이름 포함) · 언제 · 무엇을 · 어떻게(바뀐 칸만, 이전 값 → 새 값)
+--     · 사용자는 읽기만 가능. 고치거나 지울 수 없음 (대표도 불가)
+--     · 금액 관련 기록은 대표·재무만, 그 밖의 기록은 그 프로젝트를 볼 수 있는 직원이 봄
+--     · 프로젝트를 영구 삭제할 때 딸려서 지워지는 외주·입금 등은 "프로젝트 삭제" 한 건으로만 남김
+--  2) company_profile: 상호·사업자번호·대표·주소·연락처·입금 계좌 (대표만 수정, 대표·재무가 읽음)
+-- ============================================================
+
+-- 1) 변경 이력 ----------------------------------------------------
+create table if not exists public.audit_log (
+  id         bigint generated always as identity primary key,
+  at         timestamptz not null default now(),
+  actor      uuid,
+  actor_name text,
+  tbl        text not null,
+  op         text not null check (op in ('INSERT','UPDATE','DELETE')),
+  row_id     bigint,
+  project_id bigint,            -- 프로젝트가 지워져도 기록은 남도록 외래키를 걸지 않음
+  money      boolean not null default false,
+  changes    jsonb not null default '{}'::jsonb   -- {칸: [이전 값, 새 값]}
+);
+create index if not exists audit_log_project_idx on public.audit_log(project_id, at desc);
+
+create or replace function public.audit_trg() returns trigger
+  language plpgsql security definer set search_path = public as $$
+declare
+  o jsonb := case when tg_op <> 'INSERT' then to_jsonb(old) end;
+  n jsonb := case when tg_op <> 'DELETE' then to_jsonb(new) end;
+  r jsonb := coalesce(n, o);
+  skip text[] := array['id','created_at','created_by','updated_at','updated_by'];
+  ch jsonb := '{}'::jsonb; k text; pid bigint; rid bigint;
+begin
+  for k in select jsonb_object_keys(r) loop
+    continue when k = any(skip);
+    if tg_op = 'UPDATE' then
+      if (o->k) is distinct from (n->k) then ch := ch || jsonb_build_object(k, jsonb_build_array(o->k, n->k)); end if;
+    elsif tg_op = 'INSERT' then
+      if (n->k) is not null and (n->k) <> 'null'::jsonb then ch := ch || jsonb_build_object(k, jsonb_build_array(null, n->k)); end if;
+    else
+      if (o->k) is not null and (o->k) <> 'null'::jsonb then ch := ch || jsonb_build_object(k, jsonb_build_array(o->k, null)); end if;
+    end if;
+  end loop;
+  if tg_op = 'UPDATE' and ch = '{}'::jsonb then return null; end if;   -- 실제로 바뀐 게 없으면 기록 안 함
+
+  rid := case when r ? 'id' then (r->>'id')::bigint
+              when r ? 'project_id' then (r->>'project_id')::bigint
+              else (r->>'outsourcing_id')::bigint end;
+  pid := case tg_table_name
+           when 'projects' then (r->>'id')::bigint
+           when 'outsourcing_money' then (select project_id from outsourcings where id = (r->>'outsourcing_id')::bigint)
+           when 'outsourcing_payments' then (select project_id from outsourcings where id = (r->>'outsourcing_id')::bigint)
+           else (r->>'project_id')::bigint end;
+  -- 프로젝트(또는 외주)를 지우면서 딸려 지워지는 줄은 따로 남기지 않음: 부모가 이미 없으면 건너뜀
+  if tg_op = 'DELETE' and tg_table_name <> 'projects' then
+    if tg_table_name in ('outsourcing_money','outsourcing_payments') then
+      if not exists(select 1 from outsourcings where id = (r->>'outsourcing_id')::bigint) then return null; end if;
+    elsif not exists(select 1 from projects where id = pid) then return null; end if;
+  end if;
+  insert into audit_log(actor, actor_name, tbl, op, row_id, project_id, money, changes)
+  values (auth.uid(), (select coalesce(name, email) from members where id = auth.uid()),
+          tg_table_name, tg_op, rid, pid,
+          tg_table_name in ('project_money','project_payments','outsourcing_money','outsourcing_payments'), ch);
+  return null;
+end $$;
+revoke execute on function public.audit_trg() from public, anon, authenticated;
+
+do $$
+declare t text;
+begin
+  foreach t in array array['projects','project_money','project_payments','outsourcings','outsourcing_money','outsourcing_payments','project_refs'] loop
+    execute format('drop trigger if exists audit_%1$s on public.%1$I', t);
+    execute format('create trigger audit_%1$s after insert or update or delete on public.%1$I for each row execute function public.audit_trg()', t);
+  end loop;
+end $$;
+
+alter table public.audit_log enable row level security;
+drop policy if exists al_read on public.audit_log;
+create policy al_read on public.audit_log for select to authenticated
+  using (public.is_owner()
+         or (public.is_approved() and (not money or public.is_finance())
+             and exists(select 1 from public.projects p where p.id = project_id)));
+revoke all on public.audit_log from anon, authenticated;
+grant select on public.audit_log to authenticated;     -- 쓰기·수정·삭제 권한 없음 (트리거만 기록)
+
+-- 2) 회사 정보 ----------------------------------------------------
+create table if not exists public.company_profile (
+  id         boolean primary key default true check (id),   -- 한 줄만
+  name       text,
+  biz_no     text,
+  ceo        text,
+  address    text,
+  phone      text,
+  email      text,
+  bank_info  text,          -- 예: 국민은행 000-00-0000 (예금주 한길)
+  quote_note text,          -- 견적서 하단 기본 문구
+  updated_at timestamptz not null default now()
+);
+insert into public.company_profile(id, name, quote_note)
+values (true, '한길', '· 견적 유효기간: 견적일로부터 30일' || chr(10) || '· 결제 조건: 계약금 50%, 잔금 50% (완료 후)')
+on conflict (id) do nothing;
+
+alter table public.company_profile enable row level security;
+drop policy if exists cp_read on public.company_profile;
+drop policy if exists cp_update on public.company_profile;
+create policy cp_read on public.company_profile for select to authenticated using (public.is_finance());
+create policy cp_update on public.company_profile for update to authenticated using (public.is_owner()) with check (public.is_owner());
+revoke all on public.company_profile from anon, authenticated;
+grant select, update on public.company_profile to authenticated;
+
+notify pgrst, 'reload schema';
+
 
 -- 테스트 도우미 ------------------------------------------------
 create schema tst;
@@ -664,7 +779,7 @@ grant execute on all functions in schema tst to anon, authenticated;
 -- (로그인 계정 auth.users 는 건드리지 않음)
 truncate public.members, public.clients, public.vendors, public.vendor_accounts, public.projects,
   public.outsourcings, public.project_money, public.project_payments,
-  public.outsourcing_money, public.outsourcing_payments, public.project_refs;
+  public.outsourcing_money, public.outsourcing_payments, public.project_refs, public.audit_log;
 
 -- 사용자 준비 ---------------------------------------------------
 update public.app_config set owner_email = 'Boss@hangil.test' where id;
@@ -921,4 +1036,62 @@ select tst.ok('직원: 올린 프로젝트는 보이지만 금액은 안 보임'
   tst.cnt('select * from public.projects') = 2 and tst.cnt('select * from public.project_money') = 0);
 reset role;
 
-do $$ begin raise exception '✅ 권한 테스트 92개 모두 통과 — 테스트 데이터는 자동으로 되돌려졌습니다 (DB 변경 없음)'; end $$;
+-- ============ 변경 이력 · 회사 정보 =============
+create temp table aud_p as select id from public.projects where title = '지난 캠페인';
+grant select on aud_p to authenticated;
+
+set local role authenticated;
+select tst.as_user('staff@hangil.test');
+select tst.ok('이력: 엑셀로 올린 프로젝트도 기록(작성자 이름 재무)',
+  tst.cnt($q$select * from public.audit_log where tbl = 'projects' and op = 'INSERT' and actor_name = '재무'$q$) = 2);
+select tst.ok('이력: 직원에게 금액 기록은 안 보임',
+  tst.cnt('select * from public.audit_log where money') = 0 and tst.cnt('select * from public.audit_log') > 0);
+update public.projects set title = '지난 캠페인 (수정)' where id = (select id from aud_p);
+select tst.ok('이력: 직원이 제목 수정 → 이전 값·새 값·이름 기록',
+  (select changes->'title' = '["지난 캠페인", "지난 캠페인 (수정)"]'::jsonb and actor_name = (select name from public.members where id = auth.uid()) and actor = auth.uid()
+     from public.audit_log where tbl = 'projects' and op = 'UPDATE' order by id desc limit 1));
+update public.projects set title = title where id = (select id from aud_p);
+select tst.ok('이력: 실제로 바뀐 게 없으면 기록 안 함',
+  tst.cnt($q$select * from public.audit_log where tbl = 'projects' and op = 'UPDATE' and project_id = (select id from aud_p)$q$) = 1);
+select tst.ok('이력: 직원 기록 추가 차단', tst.fails($q$insert into public.audit_log(tbl, op) values ('projects', 'UPDATE')$q$));
+select tst.ok('이력: 직원 기록 수정 차단', tst.fails($q$update public.audit_log set actor_name = 'x'$q$));
+select tst.ok('직원: 회사 정보 안 보임', tst.cnt('select * from public.company_profile') = 0);
+reset role;
+
+set local role authenticated;
+select tst.as_user('fin@hangil.test');
+select tst.ok('이력: 재무는 금액 기록도 봄', tst.cnt('select * from public.audit_log where money') > 0);
+update public.project_money set amount = 3000000 where project_id = (select id from aud_p);
+select tst.ok('이력: 수주액 변경 기록 (2,750,000 → 3,000,000)',
+  (select changes->'amount' = '[2750000, 3000000]'::jsonb and money
+     from public.audit_log where tbl = 'project_money' and op = 'UPDATE' order by id desc limit 1));
+select tst.ok('재무: 회사 정보 읽기', tst.cnt('select * from public.company_profile') = 1);
+select tst.ok('재무: 회사 정보 수정 불가(0행)', tst.affected($q$update public.company_profile set name = 'x'$q$) = 0);
+select tst.ok('이력: 재무도 기록 삭제 차단', tst.fails('delete from public.audit_log'));
+reset role;
+
+set local role authenticated;
+select tst.as_user('boss@hangil.test');
+select tst.ok('대표: 회사 정보 수정', tst.affected($q$update public.company_profile set name = '한길', biz_no = '000-00-00000'$q$) = 1);
+select tst.ok('대표: 회사 정보 줄 추가 차단', tst.fails($q$insert into public.company_profile(id) values (true)$q$));
+select tst.ok('이력: 대표도 기록 삭제·수정 차단',
+  tst.fails('delete from public.audit_log') and tst.fails($q$update public.audit_log set actor_name = 'x'$q$));
+update public.projects set deleted_at = now() where id = (select id from aud_p);
+select tst.ok('이력: 휴지통 이동 기록', tst.cnt($q$select * from public.audit_log where project_id = (select id from aud_p) and changes ? 'deleted_at'$q$) = 1);
+delete from public.projects where id = (select id from aud_p);
+select tst.ok('이력: 영구 삭제는 프로젝트 1건으로만 기록 (딸린 외주·입금·자료 제외)',
+  tst.cnt($q$select * from public.audit_log where op = 'DELETE' and project_id = (select id from aud_p)$q$) = 1
+  and (select tbl = 'projects' from public.audit_log where op = 'DELETE' and project_id = (select id from aud_p)));
+select tst.ok('이력: 삭제된 프로젝트 기록은 대표가 봄', tst.cnt($q$select * from public.audit_log where project_id = (select id from aud_p)$q$) > 3);
+reset role;
+
+set local role authenticated;
+select tst.as_user('staff@hangil.test');
+select tst.ok('직원: 삭제된 프로젝트 기록은 안 보임', tst.cnt($q$select * from public.audit_log where project_id = (select id from aud_p)$q$) = 0);
+reset role;
+set local role anon;
+select set_config('request.jwt.claims', '', true);
+select tst.ok('비로그인: 변경 이력·회사 정보 차단', tst.fails('select * from public.audit_log') and tst.fails('select * from public.company_profile'));
+reset role;
+
+do $$ begin raise exception '✅ 권한 테스트 112개 모두 통과 — 테스트 데이터는 자동으로 되돌려졌습니다 (DB 변경 없음)'; end $$;
