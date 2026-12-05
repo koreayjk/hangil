@@ -546,6 +546,13 @@ begin
 end $$;
 grant execute on all functions in schema tst to anon, authenticated;
 
+-- 실제 DB에 이미 대표·프로젝트가 있어도 빈 DB와 같은 조건에서 시험하도록,
+-- 이 트랜잭션 안에서만 업무 데이터를 비움 → 마지막에 전부 되돌려져 원래 데이터는 그대로 남음
+-- (로그인 계정 auth.users 는 건드리지 않음)
+truncate public.members, public.clients, public.vendors, public.vendor_accounts, public.projects,
+  public.outsourcings, public.project_money, public.project_payments,
+  public.outsourcing_money, public.outsourcing_payments, public.project_refs;
+
 -- 사용자 준비 ---------------------------------------------------
 update public.app_config set owner_email = 'Boss@hangil.test' where id;
 insert into auth.users(id, email, raw_user_meta_data) values
