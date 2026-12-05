@@ -359,3 +359,17 @@ tr.editing td{background:rgba(245,177,76,.08)}
   .inv-box .addrow{grid-template-columns:1fr 1fr} .inv-box .addrow>.btn{grid-column:1/-1}
   .seg.inline{flex-wrap:wrap;border-radius:16px;max-width:100%}   /* 매출 기준 버튼 4개: 좁은 화면에선 두 줄 */
 }
+
+/* 🔎 자본 검증 */
+.eqchk.good{border-color:rgba(86,211,155,.35)} .eqchk.bad{border-color:rgba(255,122,138,.45)}
+.eq-grid{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:18px;align-items:start}
+.fa-eq{width:100%;font-size:.86rem}
+.fa-eq td{padding:7px 10px;border-bottom:1px solid var(--line)}
+.fa-eq tr.tot td{background:var(--soft);font-weight:700}
+.fa-eq tr.diff td{border-top:1px solid var(--line2);font-size:.92rem}
+.fa-eq td.neg{color:var(--err)}
+.eq-why{font-size:.86rem;color:var(--ink2)}
+.eq-why p+p{margin-top:6px}
+.eq-why ul{margin:8px 0 0 18px;display:grid;gap:5px}
+.eq-why .neg{color:var(--err)}
+@media (max-width:720px){ .eq-grid{grid-template-columns:1fr} }

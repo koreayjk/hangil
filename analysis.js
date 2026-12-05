@@ -128,6 +128,55 @@ function faPeriod(year) {
     pfrom: `${y - 1}-01-01`, pto: back(y - 1, to.slice(5)), ppfrom: `${y - 2}-01-01`, ppto: back(y - 2, to.slice(5)) };
 }
 
+/* ---------- 자본 검증 ----------
+ * 기초 자본 + 그 사이 당기순이익 + 자본금 변동(증자 · 감자) − 배당금 = 기말 자본 이어야 함
+ * 다르면 앱에 없는 수입 · 비용이 있거나 잔액 입력이 틀린 것 → 원인 후보를 보여 줌
+ * 입금 기준은 재무상태표(매출채권 · 선수금)와 기준이 달라 수주 기준 순이익으로 검증 */
+const nextDay = D => new Date(Date.parse(D) + 86400000).toISOString().slice(0, 10);
+function eqCheck(E, B, basis) {
+  if (!E || !B || E.as_of <= B.as_of) return null;
+  const b = basis === 'cash' ? 'accrual' : basis, from = nextDay(B.as_of), I = isOf(from, E.as_of, b);
+  const capChg = E.capital - B.capital, div = E.dividends, expect = B.equity + I.net + capChg - div, diff = E.equity - expect;
+  const tol = Math.max(10000, Math.abs(E.assets) * 0.005);   // 반올림 · 소액 차이는 맞는 것으로 (1만원 또는 자산의 0.5%)
+  return { from, to: E.as_of, bAsOf: B.as_of, basis: b, viaAccrual: b !== basis, begin: B.equity, net: I.net, capChg, div, expect, actual: E.equity, diff, tol,
+    ok: Math.abs(diff) <= tol, manual: !E.arAuto || !E.apAuto || !B.arAuto || !B.apAuto };
+}
+function eqAdvice(Q) {
+  if (Q.ok) return ['그 사이 기록(매출 · 외주 · 경비)과 재무상태 잔액이 서로 맞습니다.'];
+  const t = [], amt = `<b>${fmtMoney(Math.abs(Q.diff))}</b>`;
+  if (Q.diff < 0) {
+    t.push(`실제 자본이 예상보다 ${amt} <b class="neg">적습니다</b>. 다음을 확인하세요.`);
+    t.push('앱에 기록하지 않은 비용: 감가상각비 · 이자 · 세금 · 카드 결제 · 수수료 · 대표가 가져간 돈(가지급금은 자산으로 입력)');
+    t.push('잔액 입력: 부채(카드 미결제 · 미지급금 · 차입금)를 많이, 또는 자산(현금 · 보증금 · 비품)을 적게 넣지 않았는지');
+  } else {
+    t.push(`실제 자본이 예상보다 ${amt} 많습니다. 다음을 확인하세요.`);
+    t.push('앱에 기록하지 않은 수입: 이자수익 · 보조금 · 환급금 등 (📒 회계 → 경비 입력에서 수입 과목으로 기록)');
+    t.push('대표나 다른 곳에서 들어온 돈: 빌린 돈(가수금 · 차입금)은 부채로 넣어야 자본이 맞습니다');
+    t.push('경비를 두 번 입력했거나, 잔액에서 자산을 많이 · 부채를 적게 넣지 않았는지');
+  }
+  if (Q.div === 0) t.push('그 사이 배당을 했다면 기말 잔액의 "그 해 배당금"에 적어 주세요.');
+  if (Q.manual) t.push('매출채권 · 매입채무를 직접 입력했다면, 그 숫자를 만든 장부와 같은 매출 기준을 위에서 골라야 맞습니다.');
+  return t;
+}
+function eqPanel(A) {
+  const Q = A.eq;
+  if (!Q) return A.E && !A.B ? `<div class="panel eqchk"><h3>🔎 자본 검증</h3><p class="dim">기초 잔액(예: ${A.P.y - 1}년 12월 31일)도 입력하면, 그 사이 기록과 잔액이 서로 맞는지 자동으로 확인합니다.</p></div>` : '';
+  const r = (l, v, cls = '', sign = '') => `<tr class="${cls}"><td>${l}</td><td class="r num ${v < 0 ? 'neg' : ''}">${sign}${fmtMoney(v)}</td></tr>`;
+  const adv = eqAdvice(Q);
+  return `<div class="panel eqchk ${Q.ok ? 'good' : 'bad'}" id="eqChk"><h3>🔎 자본 검증 <span class="dim">기초 자본 + 그 사이 순이익 + 자본금 변동 − 배당 = 기말 자본이어야 합니다</span></h3>
+    <div class="eq-grid"><div class="tblwrap"><table class="fa-eq"><tbody>
+      ${r(`기초 자본 <span class="dim">${esc(Q.bAsOf)}</span>`, Q.begin)}
+      ${r(`＋ 당기순이익 <span class="dim">${esc(Q.from)} ~ ${esc(Q.to)} · ${BASES[Q.basis].name}${Q.viaAccrual ? ' (입금 기준 대신)' : ''}</span>`, Q.net)}
+      ${r('＋ 자본금 변동 <span class="dim">증자 · 감자</span>', Q.capChg)}
+      ${r('− 배당금 <span class="dim">기말 잔액의 그 해 배당금</span>', Q.div)}
+      ${r('<b>= 예상 기말 자본</b>', Q.expect, 'tot')}
+      ${r(`<b>실제 기말 자본</b> <span class="dim">${esc(Q.to)} · 자산 − 부채</span>`, Q.actual, 'tot')}
+      <tr class="diff"><td><b>차이</b> <span class="dim">실제 − 예상</span></td><td class="r num ${Q.ok ? '' : 'neg'}"><b>${Q.diff > 0 ? '+' : ''}${fmtMoney(Q.diff)}</b> ${lvBadge(Q.ok ? 'good' : 'bad').replace(LV.good, '맞음').replace(LV.bad, '안 맞음')}</td></tr>
+    </tbody></table></div>
+    <div class="eq-why">${Q.ok ? `<p>✅ ${adv[0]}</p><p class="dim">${fmtMoney(Q.tol)} 이내 차이는 반올림 · 소액 차이로 보고 맞음으로 판정합니다.</p>`
+      : `<p>⚠ ${adv[0]}</p><ul>${adv.slice(1).map(x => `<li>${x}</li>`).join('')}</ul>`}</div></div></div>`;
+}
+
 /* ---------- 판정 ---------- */
 const hi = (g, w) => v => v >= g ? 'good' : v >= w ? 'warn' : 'bad';      // 높을수록 좋음
 const lo = (g, w) => v => v <= g ? 'good' : v <= w ? 'warn' : 'bad';      // 낮을수록 좋음
@@ -301,7 +350,7 @@ function faCompute(year, basis) {
   // 전년 같은 기간에 손익 기록이 없으면 손익을 쓰는 지표의 전기 값은 비움 (0%로 보이지 않게)
   const flow = r => ['prof', 'act', 'prod', 'grow'].includes(r.g) || /이자/.test(r.name);
   cur.forEach((r, i) => { r.pv = !hasP && flow(r) ? null : prev[i].v; });
-  return { P, I, Ip: hasP ? Ip : null, E, B, ratios: cur, stale: E && E.as_of < P.from };
+  return { P, I, Ip: hasP ? Ip : null, E, B, ratios: cur, stale: E && E.as_of < P.from, eq: eqCheck(E, B, basis) };
 }
 
 /* ---------- 종합 진단 ---------- */
@@ -320,7 +369,9 @@ function faSummary(A) {
   lines.push(`${A.P.full ? A.P.y + '년' : `${A.P.y}년 1월 1일 ~ ${A.P.to.slice(5).replace('-', '월 ')}일`} 매출 <b>${fmtMoney(I.sales)}</b>, 영업이익 <b class="${I.op < 0 ? 'neg' : ''}">${fmtMoney(I.op)}</b> (영업이익률 ${m}), 당기순이익 <b class="${I.net < 0 ? 'neg' : ''}">${fmtMoney(I.net)}</b>.`);
   if (A.Ip && A.Ip.sales) { const gr = (I.sales - A.Ip.sales) / A.Ip.sales * 100; lines.push(`매출은 전년 같은 기간보다 ${gr >= 0 ? '+' : ''}${gr.toFixed(1)}% ${gr >= 0 ? '늘었' : '줄었'}습니다.`); }
   if (E) lines.push(`${E.as_of} 기준 자산 ${fmtMoney(E.assets)} · 부채 ${fmtMoney(E.liab)} · 자본 ${fmtMoney(E.equity)}${E.equity <= 0 ? ' — <b class="neg">자본잠식</b>' : ''}.`);
-  else lines.push('재무상태(현금 · 차입금 · 자본금 등) 잔액이 아직 없어 유동성 · 안정성 · 활동성 지표 일부는 계산하지 못했습니다. 아래 <b>재무상태 잔액 입력</b>에서 기준일 잔액을 넣어 주세요.');
+  if (A.eq) lines.push(A.eq.ok ? `자본 검증: 기초 자본 + 순이익 = 기말 자본이 <b>맞습니다</b> (${esc(A.eq.bAsOf)} → ${esc(A.eq.to)}).`
+    : `<b class="neg">자본 검증: ${fmtMoney(Math.abs(A.eq.diff))} 차이</b> — 기록하지 않은 ${A.eq.diff < 0 ? '비용' : '수입'}이나 잔액 입력을 확인하세요 (아래 🔎 자본 검증).`);
+  if (!E) lines.push('재무상태(현금 · 차입금 · 자본금 등) 잔액이 아직 없어 유동성 · 안정성 · 활동성 지표 일부는 계산하지 못했습니다. 아래 <b>재무상태 잔액 입력</b>에서 기준일 잔액을 넣어 주세요.');
   const bad = A.ratios.filter(r => r.lv === 'bad'), warn = A.ratios.filter(r => r.lv === 'warn'), good = A.ratios.filter(r => r.lv === 'good');
   return { lines, bad, warn, good };
 }
@@ -370,7 +421,7 @@ function renderFa(v) {
 
   const tabs = `<div class="seg fa-tabs" data-fatab>${[['bs', '🏦 재무상태표 분석'], ['is', '📑 손익계산서 분석']].map(([k, l]) => `<button type="button" data-t="${k}" class="${F.tab === k ? 'on' : ''}">${l}</button>`).join('')}</div>`;
   const body = F.tab === 'bs'
-    ? bsStatement(A) + ['liq', 'lev', 'cap', 'comp'].map(g => ratioTable(A, g)).join('') + balPanel()
+    ? bsStatement(A) + eqPanel(A) + ['liq', 'lev', 'cap', 'comp'].map(g => ratioTable(A, g)).join('') + balPanel()
     : isStatement(A) + isMonthly(A) + ['prof', 'act', 'prod', 'grow'].map(g => ratioTable(A, g)).join('');
   v.innerHTML = head + `<div class="stack">${diag}${tabs}${body}<p class="note">지표 · 산식 · 목표비율은 신용분석 교재(3장 재무상태표 분석 · 4장 손익계산서 분석) 기준입니다. 목표비율이 없는 수익성은 적자 여부와 전년 대비 추세로, 매출채권회수기간 · 성장성은 일반적인 참고 기준으로 판정했습니다. 업종(광고 · 마케팅 대행) 평균과의 비교는 아닙니다.</p></div>`;
   bindFa(v);
@@ -446,7 +497,7 @@ function balPanel() {
     <fieldset><legend>분석용</legend>
       <label class="fld"><span>종업원 수 <span class="dim">비우면 승인된 직원 ${approvedMembers().length}명</span></span><input name="employees" inputmode="numeric" value="${E && E.employees != null ? E.employees : ''}" placeholder="${approvedMembers().length}"></label>
       <label class="fld"><span>발행주식수 <span class="dim">주당순이익용 (선택)</span></span><input name="shares" data-money inputmode="numeric" value="${val('shares')}"></label>
-      <label class="fld"><span>그 해 배당금 <span class="dim">지속가능성장률용</span></span><input name="dividends" data-money inputmode="decimal" value="${val('dividends')}" placeholder="0"></label>
+      <label class="fld"><span>그 해 배당금 <span class="dim">지속가능성장률 · 자본 검증용</span></span><input name="dividends" data-money inputmode="decimal" value="${val('dividends')}" placeholder="0"></label>
       <label class="fld"><span>메모</span><input name="memo" value="${esc(E ? E.memo || '' : '')}"></label></fieldset>
     <div class="row gap"><button class="btn" type="button" data-balcancel>취소</button><button class="btn pri" type="submit">${E ? '수정 저장' : '저장'}</button></div>
   </form>`;
@@ -501,10 +552,14 @@ function exportFa() {
   const basisName = BASES[faBasis()].name;
   const r1 = v => v == null ? '' : Math.round(v * 100) / 100;
   const diag = [['구분', '판정', '계산된 지표 수', '양호'], ...dg.map(d => [d.name, d.lv === 'na' ? '자료 부족' : LV[d.lv], d.n, d.good || 0]),
-    [], ['기간', `${A.P.from} ~ ${A.P.to}`], ['기준', basisName], ['기말 재무상태', E ? E.as_of : '없음'], ['기초 재무상태', B ? B.as_of : '없음'], ['내려받은 날', today()]];
+    [], ['기간', `${A.P.from} ~ ${A.P.to}`], ['기준', basisName], ['기말 재무상태', E ? E.as_of : '없음'], ['기초 재무상태', B ? B.as_of : '없음'], ['자본 검증', A.eq ? (A.eq.ok ? '맞음' : `차이 ${Math.round(A.eq.diff).toLocaleString('ko-KR')}원`) : '기초 · 기말 잔액 필요'], ['내려받은 날', today()]];
   const bsRows = [['과목', '기말', '기초', '증감'], ...[['유동자산', 'ca'], ['당좌자산', 'quick'], ['현금및현금성자산', 'cash'], ['매출채권', 'ar'], ['선급금', 'pre'], ['재고자산', 'inv'], ['비유동자산', 'nca'], ['투자자산', 'invest'], ['유형자산', 'tangible'],
     ['자산 총계', 'assets'], ['유동부채', 'cl'], ['매입채무', 'ap'], ['선수금', 'adv'], ['비유동부채', 'ncl'], ['총차입금', 'debt'], ['부채 총계', 'liab'], ['자본 총계', 'equity'], ['자본금', 'capital'], ['이익잉여금 등', 'retained']]
     .map(([l, k]) => [l, E ? E[k] : '', B ? B[k] : '', E && B ? E[k] - B[k] : ''])];
+  const Q = A.eq;
+  if (Q) bsRows.push([], ['자본 검증', '금액'], [`기초 자본 (${Q.bAsOf})`, Q.begin], [`+ 당기순이익 (${Q.from} ~ ${Q.to} · ${BASES[Q.basis].name})`, Q.net],
+    ['+ 자본금 변동', Q.capChg], ['- 배당금', Q.div], ['= 예상 기말 자본', Q.expect], [`실제 기말 자본 (${Q.to})`, Q.actual], ['차이 (실제 - 예상)', Q.diff],
+    ['판정', Q.ok ? '맞음' : '안 맞음'], ...eqAdvice(Q).map(x => ['', x.replace(/<[^>]+>/g, '')]));
   const isRows = [['과목', '당기', '매출 대비(%)', '전기', '증감률(%)'], ...[['매출액', 'sales'], ['매출원가', 'cogs'], ['  외주비', 'out'], ['  프로젝트 직접 경비', 'direct'], ['  매출원가 구분 경비', 'cogsX'], ['매출총이익', 'gross'],
     ['판매비와관리비', 'sga'], ['  인건비', 'labor'], ['  감가상각비', 'depr'], ['영업이익', 'op'], ['영업외수익', 'nonopInc'], ['영업외비용', 'nonopExp'], ['  이자비용', 'interest'], ['법인세차감전순이익', 'ebt'], ['법인세비용', 'tax'], ['당기순이익', 'net']]
     .map(([l, k]) => [l, I[k], I.sales ? r1(I[k] / I.sales * 100) : '', Ip ? Ip[k] : '', Ip && Ip[k] ? r1((I[k] - Ip[k]) / Math.abs(Ip[k]) * 100) : ''])];
