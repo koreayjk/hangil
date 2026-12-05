@@ -15,10 +15,16 @@ const acctOf = id => S.accts.find(a => a.id === id) || { name: '(삭제된 과�
 const acctLabel = a => a.name + (a.code ? ` (${a.code})` : '');
 const won = n => (Math.round(Number(n) || 0)).toLocaleString('ko-KR');
 const pad2 = n => String(n).padStart(2, '0');
+// 손익 구분 · 분석 표시 (supabase/07_financials.sql)
+const PL_CLASS = [['cogs', '매출원가'], ['sga', '판매비와관리비'], ['nonop_inc', '영업외수익'], ['nonop_exp', '영업외비용'], ['tax', '법인세비용']];
+const PL_TAGS = [['labor', '인건비'], ['interest', '이자비용'], ['interest_inc', '이자수익'], ['depr', '감가상각비'], ['amort', '무형자산상각비'], ['dues', '조세공과'], ['bad_debt', '대손상각비']];
+const hasPL = () => S.accts.some(a => 'pl_class' in a);
+const isIncAcct = id => acctOf(id).pl_class === 'nonop_inc';   // 이자수익 등: 돈이 들어온 기록
 
 /* ---------- 계산 ---------- */
-function accData(year, month, basis) {
-  const pre = month ? `${year}-${pad2(month)}` : String(year), inP = d => !!d && d.startsWith(pre);
+function accData(year, month, basis, range) {
+  const pre = month ? `${year}-${pad2(month)}` : String(year);
+  const inP = range ? d => !!d && d >= range[0] && d <= range[1] : d => !!d && d.startsWith(pre);
   const pmap = by(S.projects, 'id'), omap = by(S.outs, 'id'), krw = pid => projCur(pid) === 'KRW';
   let rev, out;
   if (basis === 'cash') {
@@ -32,12 +38,12 @@ function accData(year, month, basis) {
     out = S.outs.filter(o => set.has(o.project_id)).map(o => ({ date: pmap[o.project_id].ordered_on, pid: o.project_id, vendor_id: o.vendor_id,
       amt: Number((S.ofin[o.id] || {}).cost) || 0, what: '외주비', memo: o.task })).filter(r => r.amt);
   }
-  const exp = S.exps.filter(e => inP(e.spent_on)).map(e => ({ date: e.spent_on, pid: pmap[e.project_id] ? e.project_id : null, account_id: e.account_id,
+  const all = S.exps.filter(e => inP(e.spent_on)).map(e => ({ date: e.spent_on, pid: pmap[e.project_id] ? e.project_id : null, account_id: e.account_id,
     vendor_id: e.vendor_id, payee: e.payee, amt: Number(e.amount), method: e.method, memo: e.memo, e }));
-  const R = sum(rev, r => r.amt), O = sum(out, r => r.amt), E = sum(exp, r => r.amt);
-  const byAcct = new Map();
-  for (const x of exp) { const g = byAcct.get(x.account_id) || { id: x.account_id, amt: 0, n: 0 }; g.amt += x.amt; g.n++; byAcct.set(x.account_id, g); }
-  return { rev, out, exp, R, O, E, net: R - O - E, byAcct, pmap };
+  const exp = all.filter(x => !isIncAcct(x.account_id)), inc = all.filter(x => isIncAcct(x.account_id));
+  const R = sum(rev, r => r.amt), O = sum(out, r => r.amt), E = sum(exp, r => r.amt), I = sum(inc, r => r.amt);
+  const group = list => { const m = new Map(); for (const x of list) { const g = m.get(x.account_id) || { id: x.account_id, amt: 0, n: 0 }; g.amt += x.amt; g.n++; m.set(x.account_id, g); } return m; };
+  return { rev, out, exp, inc, R, O, E, I, net: R + I - O - E, byAcct: group(exp), byInc: group(inc), pmap };
 }
 const acctSort = (a, b) => { const x = acctOf(a.id), y = acctOf(b.id); return (x.sort ?? 0) - (y.sort ?? 0) || x.name.localeCompare(y.name); };
 function byClient(d) {
@@ -68,7 +74,7 @@ function renderAcc(v) {
   const d = accData(yr, mo, A.basis), label = mo ? `${yr}년 ${mo}월` : `${yr}년`;
   const revName = A.basis === 'cash' ? '매출 (입금)' : '매출 (수주액)', outName = A.basis === 'cash' ? '외주비 (지급)' : '외주비';
   const foreign = currencies().length > 1;
-  const accts = [...d.byAcct.values()].sort(acctSort);
+  const accts = [...d.byAcct.values()].sort(acctSort), incs = [...d.byInc.values()].sort(acctSort);
 
   const head = `<div class="filters">
     <select data-acc="year" aria-label="연도">${opts(years.map(y => [y, y + '년']), yr)}</select>
@@ -78,7 +84,7 @@ function renderAcc(v) {
     <button class="btn sm xls" type="button" data-xls="acc">⬇ 엑셀 (${esc(label)})</button>
   </div>`;
   const cards = `<div class="cards">
-    <div class="kpi acc"><div class="l">${label} ${revName}</div><div class="n">${fmtMoney(d.R)}</div><div class="s">${d.rev.length}건</div></div>
+    <div class="kpi acc"><div class="l">${label} ${revName}</div><div class="n">${fmtMoney(d.R)}</div><div class="s">${d.rev.length}건${d.I ? ` · 기타수입 ${fmtMoney(d.I)}` : ''}</div></div>
     <div class="kpi"><div class="l">${outName}</div><div class="n">${fmtMoney(d.O)}</div><div class="s">${d.out.length}건</div></div>
     <div class="kpi"><div class="l">경비</div><div class="n">${fmtMoney(d.E)}</div><div class="s">${d.exp.length}건</div></div>
     <div class="kpi ${d.net < 0 ? 'bad' : 'good'}"><div class="l">순이익</div><div class="n">${fmtMoney(d.net)}</div><div class="s">이익률 ${rate(d.net, d.R)}</div></div>
@@ -87,10 +93,12 @@ function renderAcc(v) {
   // 계정과목별 손익
   const pl = `<div class="panel"><h3>계정과목별 손익 <span class="dim">${esc(label)}</span></h3>
     <div class="tblwrap"><table class="acc-pl"><thead><tr><th>구분</th><th>계정과목</th><th class="r">건수</th><th class="r">금액</th><th class="r">매출 대비</th></tr></thead><tbody>
-      <tr class="in"><td>수입</td><td><b>${revName}</b></td><td class="r num">${d.rev.length}</td><td class="r num"><b>${fmtMoney(d.R)}</b></td><td class="r num">${d.R ? '100%' : '—'}</td></tr>
+      <tr class="in"><td rowspan="${incs.length + 1}">수입</td><td><b>${revName}</b></td><td class="r num">${d.rev.length}</td><td class="r num"><b>${fmtMoney(d.R)}</b></td><td class="r num">${d.R ? '100%' : '—'}</td></tr>
+      ${incs.map(g => `<tr class="in"><td>${esc(acctLabel(acctOf(g.id)))} <span class="dim">기타수입</span></td><td class="r num">${g.n}</td><td class="r num">${fmtMoney(g.amt)}</td><td class="r num">${rate(g.amt, d.R)}</td></tr>`).join('')}
       <tr><td rowspan="${accts.length + 1}" class="dim">지출</td><td>${outName}</td><td class="r num">${d.out.length}</td><td class="r num">${fmtMoney(d.O)}</td><td class="r num">${rate(d.O, d.R)}</td></tr>
       ${accts.map(g => `<tr><td>${esc(acctLabel(acctOf(g.id)))}</td><td class="r num">${g.n}</td><td class="r num">${fmtMoney(g.amt)}</td><td class="r num">${rate(g.amt, d.R)}</td></tr>`).join('')}
     </tbody><tfoot>
+      ${d.I ? `<tr><td colspan="3">수입 합계</td><td class="r num">${fmtMoney(d.R + d.I)}</td><td class="r num"></td></tr>` : ''}
       <tr><td colspan="3">지출 합계</td><td class="r num">${fmtMoney(d.O + d.E)}</td><td class="r num">${rate(d.O + d.E, d.R)}</td></tr>
       <tr class="net"><td colspan="3">순이익</td><td class="r num ${d.net < 0 ? 'neg' : ''}">${fmtMoney(d.net)}</td><td class="r num">${rate(d.net, d.R)}</td></tr>
     </tfoot></table></div></div>`;
@@ -98,11 +106,11 @@ function renderAcc(v) {
   // 월별 표 (1년)
   const months = Array.from({ length: 12 }, (_, i) => accData(yr, i + 1, A.basis));
   const yAll = mo ? accData(yr, 0, A.basis) : d;
-  const yAccts = [...yAll.byAcct.values()].sort(acctSort);
+  const yAccts = [...yAll.byAcct.values()].sort(acctSort), yIncs = [...yAll.byInc.values()].sort(acctSort);
   const mrow = (name, f, cls = '') => `<tr class="${cls}"><td>${name}</td>${months.map((m, i) => `<td class="r num ${i + 1 === mo ? 'cur' : ''}">${f(m) ? won(f(m)) : '<span class="dim">·</span>'}</td>`).join('')}<td class="r num"><b>${won(f(yAll))}</b></td></tr>`;
   const matrix = `<div class="panel"><h3>${yr}년 월별 <span class="dim">원 · 월을 누르면 그 달만 봅니다</span></h3>
     <div class="tblwrap"><table class="acc-mx"><thead><tr><th>계정과목</th>${months.map((_, i) => `<th class="r"><button class="lnk ${i + 1 === mo ? 'on' : ''}" type="button" data-mo="${i + 1}">${i + 1}월</button></th>`).join('')}<th class="r">합계</th></tr></thead><tbody>
-      ${mrow(revName, m => m.R, 'in')}${mrow(outName, m => m.O)}
+      ${mrow(revName, m => m.R, 'in')}${yIncs.map(g => mrow(esc(acctLabel(acctOf(g.id))), m => (m.byInc.get(g.id) || {}).amt || 0, 'in')).join('')}${mrow(outName, m => m.O)}
       ${yAccts.map(g => mrow(esc(acctLabel(acctOf(g.id))), m => (m.byAcct.get(g.id) || {}).amt || 0)).join('')}
     </tbody><tfoot>${mrow('지출 합계', m => m.O + m.E)}${mrow('순이익', m => m.net, 'net')}</tfoot></table></div></div>`;
 
@@ -131,11 +139,14 @@ function expensePanel(d, label) {
   const active = S.accts.filter(a => a.active || (E && a.id === E.account_id));
   const pj = S.projects.filter(p => p.status !== '취소' || (E && E.project_id === p.id));
   const party = E ? (vendorName(E.vendor_id) || E.payee || '') : '';
-  const rows = [...d.exp].sort((a, b) => b.date.localeCompare(a.date) || b.e.id - a.e.id);
-  return `<div class="panel" id="expPanel"><h3>경비 ${E ? '수정' : '기록'} <span class="dim">급여·임차료·교통비 등 회사 지출</span></h3>
+  const rows = [...d.exp, ...d.inc].sort((a, b) => b.date.localeCompare(a.date) || b.e.id - a.e.id);
+  const acctOpts = hasPL()
+    ? `<option value="">— 선택 —</option>` + PL_CLASS.map(([k, l]) => { const g = active.filter(a => a.pl_class === k); return g.length ? `<optgroup label="${l}">${g.map(a => `<option value="${a.id}"${E && E.account_id === a.id ? ' selected' : ''}>${esc(acctLabel(a))}</option>`).join('')}</optgroup>` : ''; }).join('')
+    : opts(active.map(a => [a.id, acctLabel(a)]), E ? E.account_id : '', '— 선택 —');
+  return `<div class="panel" id="expPanel"><h3>경비 ${E ? '수정' : '기록'} <span class="dim">급여·임차료·교통비 등 회사 지출${hasPL() ? ' · 이자수익 같은 기타수입도 여기에' : ''}</span></h3>
     <form class="addrow acc-form" id="expForm" autocomplete="off">
       <label class="fld"><span>날짜</span><input type="date" name="spent_on" value="${esc(E ? E.spent_on : today())}" required></label>
-      <label class="fld"><span>계정과목</span><select name="account_id" required>${opts(active.map(a => [a.id, acctLabel(a)]), E ? E.account_id : '', '— 선택 —')}</select></label>
+      <label class="fld"><span>계정과목</span><select name="account_id" required>${acctOpts}</select></label>
       <label class="fld"><span>금액</span><input name="amount" data-money inputmode="decimal" required value="${E ? Number(E.amount).toLocaleString('ko-KR') : ''}" placeholder="0"></label>
       <label class="fld"><span>거래처</span><input name="party" list="accParties" value="${esc(party)}" placeholder="받는 곳"><datalist id="accParties">${S.vendors.map(x => `<option value="${esc(x.name)}">`).join('')}</datalist></label>
       <label class="fld"><span>프로젝트 <span class="dim">(직접 경비면)</span></span><select name="project_id">${opts(pj.map(p => [p.id, `${p.title} · ${clientName(p.client_id) || '고객사 미지정'}`]), E ? E.project_id : '', '— 회사 공통 —')}</select></label>
@@ -146,8 +157,8 @@ function expensePanel(d, label) {
     ${rows.length ? `<div class="tblwrap" style="margin-top:12px"><table class="mini"><thead><tr><th>날짜</th><th>계정과목</th><th>거래처</th><th>프로젝트</th><th>방법 · 메모</th><th class="r">금액</th><th></th></tr></thead><tbody>
       ${rows.map(r => `<tr${S.acc.edit === r.e.id ? ' class="editing"' : ''}><td class="num">${esc(r.date)}</td><td>${esc(acctLabel(acctOf(r.account_id)))}</td><td>${esc(vendorName(r.vendor_id) || r.payee || '')}</td>
         <td>${r.pid ? esc((d.pmap[r.pid] || {}).title || '') : '<span class="dim">공통</span>'}</td><td class="dim">${esc([r.method, r.memo].filter(Boolean).join(' · '))}</td>
-        <td class="r num">${fmtMoney(r.amt)}</td><td class="r nowrap"><button class="btn xs" type="button" data-expedit="${r.e.id}">수정</button> <button class="btn xs danger" type="button" data-expdel="${r.e.id}">삭제</button></td></tr>`).join('')}
-    </tbody><tfoot><tr><td colspan="5">${esc(label)} 경비 ${rows.length}건</td><td class="r num">${fmtMoney(d.E)}</td><td></td></tr></tfoot></table></div>`
+        <td class="r num">${isIncAcct(r.account_id) ? '<span class="dim">수입</span> ' : ''}${fmtMoney(r.amt)}</td><td class="r nowrap"><button class="btn xs" type="button" data-expedit="${r.e.id}">수정</button> <button class="btn xs danger" type="button" data-expdel="${r.e.id}">삭제</button></td></tr>`).join('')}
+    </tbody><tfoot><tr><td colspan="5">${esc(label)} 경비 ${d.exp.length}건${d.inc.length ? ` · 기타수입 ${d.inc.length}건 ${fmtMoney(d.I)}` : ''}</td><td class="r num">${fmtMoney(d.E)}</td><td></td></tr></tfoot></table></div>`
       : `<p class="dim" style="font-size:.86rem;margin-top:10px">${esc(label)}에 기록된 경비가 없습니다.</p>`}
   </div>`;
 }
@@ -195,6 +206,7 @@ function exportAcc() {
   const accts = [...d.byAcct.values()].sort(acctSort);
   const pl = [['구분', '계정과목', '자금코드', '건수', '금액', '매출 대비(%)'],
     ['수입', revName, '', d.rev.length, d.R, d.R ? 100 : ''],
+    ...[...d.byInc.values()].sort(acctSort).map(g => { const a = acctOf(g.id); return ['수입', a.name, a.code || '', g.n, g.amt, r1(g.amt, d.R)]; }),
     ['지출', outName, '', d.out.length, d.O, r1(d.O, d.R)],
     ...accts.map(g => { const a = acctOf(g.id); return ['지출', a.name, a.code || '', g.n, g.amt, r1(g.amt, d.R)]; }),
     ['', '지출 합계', '', d.out.length + d.exp.length, d.O + d.E, r1(d.O + d.E, d.R)],
@@ -202,7 +214,8 @@ function exportAcc() {
     [], ['기간', label], ['기준', `${basisName} · 경비는 경비 날짜 기준 · 원화(KRW)만`], ['내려받은 날', today()]];
   const months = Array.from({ length: 12 }, (_, i) => accData(yr, i + 1, A.basis)), yAll = accData(yr, 0, A.basis);
   const mline = (name, f) => [name, ...months.map(f), f(yAll)];
-  const mx = [['계정과목', ...months.map((_, i) => `${i + 1}월`), '합계'], mline(revName, m => m.R), mline(outName, m => m.O),
+  const mx = [['계정과목', ...months.map((_, i) => `${i + 1}월`), '합계'], mline(revName, m => m.R),
+    ...[...yAll.byInc.values()].sort(acctSort).map(g => mline(acctLabel(acctOf(g.id)), m => (m.byInc.get(g.id) || {}).amt || 0)), mline(outName, m => m.O),
     ...[...yAll.byAcct.values()].sort(acctSort).map(g => mline(acctLabel(acctOf(g.id)), m => (m.byAcct.get(g.id) || {}).amt || 0)),
     mline('지출 합계', m => m.O + m.E), mline('순이익', m => m.net)];
   const cl = byClient(d);
@@ -216,9 +229,10 @@ function exportAcc() {
   const led = [
     ...d.rev.map(r => [r.date, '수입', revName, clientName(P(r.pid).client_id), P(r.pid).title || '', r.amt, '', r.method || '', r.memo || r.what]),
     ...d.out.map(r => [r.date, '지출', outName, vendorName(r.vendor_id), P(r.pid).title || '', '', r.amt, r.method || '', r.memo || '']),
-    ...d.exp.map(r => { const a = acctOf(r.account_id); return [r.date, '지출', acctLabel(a), vendorName(r.vendor_id) || r.payee || '', r.pid ? P(r.pid).title || '' : '(공통)', '', r.amt, r.method || '', r.memo || '']; })
+    ...d.exp.map(r => { const a = acctOf(r.account_id); return [r.date, '지출', acctLabel(a), vendorName(r.vendor_id) || r.payee || '', r.pid ? P(r.pid).title || '' : '(공통)', '', r.amt, r.method || '', r.memo || '']; }),
+    ...d.inc.map(r => { const a = acctOf(r.account_id); return [r.date, '수입', acctLabel(a), vendorName(r.vendor_id) || r.payee || '', r.pid ? P(r.pid).title || '' : '(공통)', r.amt, '', r.method || '', r.memo || '']; })
   ].sort((a, b) => a[0].localeCompare(b[0]));
-  const ledger = [['날짜', '구분', '계정과목', '거래처', '프로젝트', '수입', '지출', '방법', '메모'], ...led, ['합계', '', '', '', '', d.R, d.O + d.E, '', '']];
+  const ledger = [['날짜', '구분', '계정과목', '거래처', '프로젝트', '수입', '지출', '방법', '메모'], ...led, ['합계', '', '', '', '', d.R + d.I, d.O + d.E, '', '']];
   saveBook([
     ['계정과목별', pl, { numCols: [3, 4], pctCols: [5], widths: [8, 22, 10, 8, 15, 12] }],
     [`${yr}년 월별`, mx, { numCols: Array.from({ length: 13 }, (_, i) => i + 1), widths: [22, ...Array(12).fill(12), 14] }],
@@ -240,11 +254,12 @@ function projExpChips(pid, cur) {
 function acctSettingsHTML() {
   if (S.accOff) return `<div class="panel"><h3>📒 계정과목</h3><p class="dim">${esc(NEED_06)}</p></div>`;
   const used = new Set(S.exps.map(e => e.account_id));
-  const list = [...S.accts].sort((a, b) => a.sort - b.sort || a.id - b.id);
+  const list = [...S.accts].sort((a, b) => a.sort - b.sort || a.id - b.id), pl = hasPL();
   return `<div class="panel" id="acctPanel"><h3>📒 계정과목 <span class="dim">경비를 나누는 항목 · 자금코드는 은행 이체 화면의 번호</span></h3>
-    <div class="tblwrap"><table class="mini"><thead><tr><th style="width:110px">자금코드</th><th>계정과목</th><th style="width:90px">순서</th><th>사용</th><th></th></tr></thead><tbody>
+    <div class="tblwrap"><table class="mini"><thead><tr><th style="width:110px">자금코드</th><th>계정과목</th>${pl ? '<th>손익 구분</th><th>분석 표시</th>' : ''}<th style="width:90px">순서</th><th>사용</th><th></th></tr></thead><tbody>
       ${list.map(a => `<tr data-acct="${a.id}" class="${a.active ? '' : 'dimrow'}">
         <td><input name="code" value="${esc(a.code || '')}" aria-label="자금코드"></td><td><input name="name" value="${esc(a.name)}" aria-label="계정과목"></td>
+        ${pl ? `<td><select name="pl_class" aria-label="손익 구분">${opts(PL_CLASS, a.pl_class)}</select></td><td><select name="tag" aria-label="분석 표시">${opts(PL_TAGS, a.tag || '', '—')}</select></td>` : ''}
         <td><input name="sort" inputmode="numeric" value="${a.sort}" aria-label="순서"></td>
         <td><label class="chk"><input type="checkbox" name="active" ${a.active ? 'checked' : ''}> 사용</label></td>
         <td class="r nowrap"><button class="btn xs" type="button" data-acctsave>저장</button> ${used.has(a.id) ? '<span class="dim" style="font-size:.75rem">사용 중</span>' : '<button class="btn xs danger" type="button" data-acctdel>삭제</button>'}</td></tr>`).join('')}
@@ -252,16 +267,18 @@ function acctSettingsHTML() {
     <form class="addrow" id="acctAdd" autocomplete="off" style="margin-top:10px">
       <label class="fld"><span>자금코드</span><input name="code" placeholder="예: 2012"></label>
       <label class="fld"><span>계정과목 *</span><input name="name" required placeholder="예: 통신비"></label>
+      ${pl ? `<label class="fld"><span>손익 구분</span><select name="pl_class">${opts(PL_CLASS, 'sga')}</select></label>` : ''}
       <button class="btn pri" type="submit">+ 과목 추가</button></form>
-    <p class="note">경비가 기록된 과목은 지울 수 없습니다. 안 쓰면 "사용"을 끄면 입력 목록에서 빠집니다.</p></div>`;
+    <p class="note">경비가 기록된 과목은 지울 수 없습니다. 안 쓰면 "사용"을 끄면 입력 목록에서 빠집니다.${pl ? '<br>손익 구분·분석 표시는 📊 재무분석의 손익계산서(매출원가·판관비·영업외손익)와 이자보상비율·부가가치 계산에 쓰입니다.' : ''}</p></div>`;
 }
 function bindAcctSettings(v) {
   const add = $('#acctAdd', v); if (!add) return;
   const clean = x => ({ code: nz(String(x.code || '').trim()), name: String(x.name || '').trim() });
   add.onsubmit = async e => {
     e.preventDefault();
-    const x = clean(formData(add)); if (!x.name) return;
+    const f = formData(add), x = clean(f); if (!x.name) return;
     const sort = Math.max(0, ...S.accts.map(a => a.sort)) + 10;
+    if (f.pl_class) x.pl_class = f.pl_class;
     try { await run(sb.from('account_codes').insert({ ...x, sort }), '계정과목을 추가했습니다.'); } catch { return; }
     refresh();
   };
@@ -270,6 +287,7 @@ function bindAcctSettings(v) {
     $('[data-acctsave]', tr).onclick = async () => {
       const x = clean({ code: val('code').value, name: val('name').value });
       if (!x.name) { toast('계정과목 이름을 입력해 주세요.', true); return; }
+      if (val('pl_class')) Object.assign(x, { pl_class: val('pl_class').value, tag: nz(val('tag').value) });
       try { await run(sb.from('account_codes').update({ ...x, sort: parseNum(val('sort').value), active: val('active').checked }).eq('id', id), '저장했습니다.'); } catch { return; }
       refresh();
     };

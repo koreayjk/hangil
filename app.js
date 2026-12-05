@@ -14,7 +14,7 @@ const WORK_TYPES = ['SNS 운영', '광고 집행', '콘텐츠 제작', '영상 �
 const ROLE_LABEL = { owner: '대표', finance: '재무', staff: '직원' };
 const STATUS_LABEL = { pending: '승인 대기', approved: '승인', rejected: '거절' };
 const VIEWS = {
-  list: '📋 리스트', board: '🗂 작업진행', analysis: '📈 분석', money: '💰 매출·정산', acc: '📒 회계',
+  list: '📋 리스트', board: '🗂 작업진행', analysis: '📈 분석', money: '💰 매출·정산', acc: '📒 회계', fa: '📊 재무분석',
   clients: '🏢 고객사', vendors: '🤝 외주업체', import: '📥 엑셀 올리기', members: '👥 직원', trash: '🗑 휴지통', settings: '⚙ 설정'
 };
 
@@ -28,7 +28,7 @@ let sb = null;
 const S = {
   user: null, member: null,
   members: [], clients: [], vendors: [], projects: [], trash: [], outs: [], refs: [],
-  fin: {}, ofin: {}, money: {}, pays: [], omoney: {}, opays: [], vacc: {}, accts: [], exps: [],
+  fin: {}, ofin: {}, money: {}, pays: [], omoney: {}, opays: [], vacc: {}, accts: [], exps: [], bals: [],
   view: 'list',
   f: { q: '', client: '', manager: '', status: 'open', from: '', to: '' },
   cur: 'KRW', year: String(new Date().getFullYear()), period: 'year',
@@ -140,7 +140,7 @@ async function loadAll() {
   S.trash = projects.filter(p => p.deleted_at);
   const meRow = members.find(x => x.id === S.user.id); if (meRow) S.member = meRow;
   if (isFin()) {
-    const [fin, ofin, money, pays, omoney, opays, vacc, accts, exps] = await Promise.all([
+    const [fin, ofin, money, pays, omoney, opays, vacc, accts, exps, bals] = await Promise.all([
       fetchAll('project_finance', [['project_id', true]]),
       fetchAll('outsourcing_finance', [['outsourcing_id', true]]),
       fetchAll('project_money', [['project_id', true]]),
@@ -150,11 +150,13 @@ async function loadAll() {
       fetchAll('vendor_accounts', [['vendor_id', true]]),
       // 📒 회계 표(06_accounting.sql)가 아직 없으면 회계 화면만 안내
       fetchAll('account_codes', [['sort', true], ['id', true]]).then(r => { S.accOff = false; return r; }, () => { S.accOff = true; return []; }),
-      fetchAll('expenses', [['spent_on', true], ['id', true]]).catch(() => [])
+      fetchAll('expenses', [['spent_on', true], ['id', true]]).catch(() => []),
+      // 📊 재무분석 표(07_financials.sql)가 아직 없으면 재무분석 화면만 안내
+      fetchAll('fin_balances', [['as_of', true]]).then(r => { S.faOff = false; return r; }, () => { S.faOff = true; return []; })
     ]);
-    Object.assign(S, { fin: by(fin, 'project_id'), ofin: by(ofin, 'outsourcing_id'), money: by(money, 'project_id'), pays, omoney: by(omoney, 'outsourcing_id'), opays, vacc: by(vacc, 'vendor_id'), accts, exps });
+    Object.assign(S, { fin: by(fin, 'project_id'), ofin: by(ofin, 'outsourcing_id'), money: by(money, 'project_id'), pays, omoney: by(omoney, 'outsourcing_id'), opays, vacc: by(vacc, 'vendor_id'), accts, exps, bals });
   } else {
-    Object.assign(S, { fin: {}, ofin: {}, money: {}, pays: [], omoney: {}, opays: [], vacc: {}, accts: [], exps: [] });
+    Object.assign(S, { fin: {}, ofin: {}, money: {}, pays: [], omoney: {}, opays: [], vacc: {}, accts: [], exps: [], bals: [] });
   }
   const curs = currencies();
   if (!curs.includes(S.cur)) S.cur = curs[0] || 'KRW';
@@ -255,7 +257,7 @@ function renderChrome() {
   $('#pendingCnt').hidden = !(isOwner() && pend); $('#pendingCnt').textContent = pend;
 }
 function go(view, replace) {
-  if ((['money', 'import', 'acc'].includes(view) && !isFin()) || (['members', 'trash', 'settings'].includes(view) && !isOwner())) view = 'list';
+  if ((['money', 'import', 'acc', 'fa'].includes(view) && !isFin()) || (['members', 'trash', 'settings'].includes(view) && !isOwner())) view = 'list';
   S.view = view;
   if (replace) history.replaceState(null, '', '#' + view); else history.pushState(null, '', '#' + view);
   renderChrome(); render();
@@ -264,7 +266,7 @@ function render() {
   $$('#nav [data-view]').forEach(b => b.classList.toggle('on', b.dataset.view === S.view));
   $('#viewTitle').textContent = VIEWS[S.view];
   const v = $('#view');
-  ({ list: renderList, board: renderBoard, analysis: renderAnalysis, money: renderMoney, clients: renderClients, vendors: renderVendors, members: renderMembers, trash: renderTrash, import: v => renderImport(v), settings: v => renderSettings(v), acc: v => renderAcc(v) })[S.view](v);
+  ({ list: renderList, board: renderBoard, analysis: renderAnalysis, money: renderMoney, clients: renderClients, vendors: renderVendors, members: renderMembers, trash: renderTrash, import: v => renderImport(v), settings: v => renderSettings(v), acc: v => renderAcc(v), fa: v => renderFa(v) })[S.view](v);
 }
 
 /* ---------- 📋 리스트 ---------- */

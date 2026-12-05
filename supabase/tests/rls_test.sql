@@ -13,6 +13,7 @@ begin;
 \i supabase/04_import.sql
 \i supabase/05_history_company.sql
 \i supabase/06_accounting.sql
+\i supabase/07_financials.sql
 
 -- 테스트 도우미 ------------------------------------------------
 create schema tst;
@@ -42,7 +43,7 @@ grant execute on all functions in schema tst to anon, authenticated;
 -- (로그인 계정 auth.users 는 건드리지 않음)
 truncate public.members, public.clients, public.vendors, public.vendor_accounts, public.projects,
   public.outsourcings, public.project_money, public.project_payments,
-  public.outsourcing_money, public.outsourcing_payments, public.project_refs, public.audit_log, public.expenses;
+  public.outsourcing_money, public.outsourcing_payments, public.project_refs, public.audit_log, public.expenses, public.fin_balances;
 
 -- 사용자 준비 ---------------------------------------------------
 update public.app_config set owner_email = 'Boss@hangil.test' where id;
@@ -370,8 +371,8 @@ reset role;
 
 set local role authenticated;
 select tst.as_user('fin@hangil.test');
-select tst.ok('재무: 기본 계정과목 19개 (급여 = 2001)',
-  tst.cnt('select * from public.account_codes') = 19 and (select code from public.account_codes where name = '급여') = '2001');
+select tst.ok('재무: 기본 계정과목 28개 (급여 = 2001)',
+  tst.cnt('select * from public.account_codes') = 28 and (select code from public.account_codes where name = '급여') = '2001');
 insert into public.expenses(spent_on, account_id, amount, payee, memo)
   values ('2025-01-25', (select id from public.account_codes where name = '임차료'), 1500000, '건물주', '1월 사무실 월세');
 insert into public.expenses(spent_on, account_id, amount, vendor_id, project_id)
@@ -419,6 +420,47 @@ reset role;
 set local role anon;
 select set_config('request.jwt.claims', '', true);
 select tst.ok('비로그인: 계정과목·경비 차단', tst.fails('select * from public.account_codes') and tst.fails('select * from public.expenses'));
+reset role;
+
+-- ============ 📊 재무분석: 손익 구분 · 재무상태 잔액 =============
+set local role authenticated;
+select tst.as_user('fin@hangil.test');
+select tst.ok('재무: 분석용 과목 구분 (이자비용 = 영업외비용·이자, 급여 = 인건비, 기부금 = 영업외비용)',
+  (select pl_class = 'nonop_exp' and tag = 'interest' from public.account_codes where name = '이자비용')
+  and (select tag = 'labor' from public.account_codes where name = '급여')
+  and (select pl_class = 'nonop_exp' from public.account_codes where name = '기부금')
+  and (select pl_class = 'tax' from public.account_codes where name = '법인세비용'));
+select tst.ok('재무: 과목 구분 변경 차단 (대표만)', tst.affected($q$update public.account_codes set pl_class = 'cogs' where name = '급여'$q$) = 0);
+select tst.ok('재무: 재무상태 잔액 입력', tst.affected($q$insert into public.fin_balances(as_of, cash, st_borrow, capital, lt_borrow) values ('2024-12-31', 50000000, 10000000, 10000000, 20000000)$q$) = 1);
+select tst.ok('재무: 재무상태 잔액 수정', tst.affected($q$update public.fin_balances set cash = 60000000 where as_of = '2024-12-31'$q$) = 1);
+select tst.ok('재무: 같은 기준일 두 번 입력 차단', tst.fails($q$insert into public.fin_balances(as_of) values ('2024-12-31')$q$));
+select tst.ok('재무: 음수 잔액 차단', tst.fails($q$insert into public.fin_balances(as_of, cash) values ('2025-01-31', -1)$q$));
+select tst.ok('이력: 재무상태 잔액 변경 기록 (50,000,000 → 60,000,000)',
+  (select changes->'cash' = '[50000000, 60000000]'::jsonb and money and project_id is null
+     from public.audit_log where tbl = 'fin_balances' and op = 'UPDATE' order by id desc limit 1));
+reset role;
+
+set local role authenticated;
+select tst.as_user('staff@hangil.test');
+select tst.ok('직원: 재무상태 잔액 안 보임', tst.cnt('select * from public.fin_balances') = 0);
+select tst.ok('직원: 재무상태 잔액 입력 차단', tst.fails($q$insert into public.fin_balances(as_of, cash) values ('2025-06-30', 1)$q$));
+select tst.ok('직원: 재무상태 수정·삭제 0건', tst.affected($q$update public.fin_balances set cash = 1$q$) = 0
+  and tst.affected($q$delete from public.fin_balances$q$) = 0);
+select tst.ok('직원: 재무상태 변경 이력 안 보임', tst.cnt($q$select * from public.audit_log where tbl = 'fin_balances'$q$) = 0);
+reset role;
+
+set local role authenticated;
+select tst.as_user('boss@hangil.test');
+select tst.ok('대표: 과목 구분 변경', tst.affected($q$update public.account_codes set pl_class = 'cogs' where name = '광고선전비'$q$) = 1);
+select tst.ok('대표: 잘못된 구분 차단', tst.fails($q$update public.account_codes set pl_class = 'xx' where name = '급여'$q$));
+select tst.ok('대표: 재무상태 잔액 보기·삭제', tst.cnt('select * from public.fin_balances') = 1
+  and tst.affected($q$delete from public.fin_balances where as_of = '2024-12-31'$q$) = 1);
+reset role;
+
+set local role anon;
+select set_config('request.jwt.claims', '', true);
+select tst.ok('비로그인: 재무상태 잔액 차단', tst.fails('select * from public.fin_balances')
+  and tst.fails($q$insert into public.fin_balances(as_of) values ('2025-01-01')$q$));
 reset role;
 
 \echo '=== 모든 권한 테스트 통과 — ROLLBACK (DB 변경 없음) ==='
