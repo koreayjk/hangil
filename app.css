@@ -349,3 +349,13 @@ tr.editing td{background:rgba(245,177,76,.08)}
 .fld>input[data-vat]{padding-right:56px}
 .vatbtn{position:absolute;right:5px;bottom:5px;height:30px;border:1px solid var(--line2);background:var(--panel);color:var(--ink2);border-radius:7px;font-size:.72rem;font-weight:700;padding:0 8px}
 .vatbtn:hover{border-color:var(--acc);color:var(--acc)}
+
+/* 🧾 세금계산서 발행 (프로젝트 상세) */
+.inv-box .addrow{grid-template-columns:140px 1fr 1fr auto auto}
+.inv-box .chk{padding-bottom:9px}
+.inv-scroll{overflow-x:auto}
+.inv-scroll .mini td,.inv-scroll .mini th{white-space:nowrap}
+@media (max-width:720px){
+  .inv-box .addrow{grid-template-columns:1fr 1fr} .inv-box .addrow>.btn{grid-column:1/-1}
+  .seg.inline{flex-wrap:wrap;border-radius:16px;max-width:100%}   /* 매출 기준 버튼 4개: 좁은 화면에선 두 줄 */
+}

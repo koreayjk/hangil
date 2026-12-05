@@ -13,20 +13,22 @@
 'use strict';
 
 const NEED_07 = '재무분석을 쓰려면 Supabase SQL Editor 에서 supabase/07_financials.sql 을 한 번 실행해 주세요.';
-S.fa = { year: String(new Date().getFullYear()), tab: 'bs', basis: 'accrual', edit: null };
+S.fa = { year: String(new Date().getFullYear()), tab: 'bs', basis: null, edit: null };   // basis: 세금계산서 기록이 있으면 세금계산서 기준, 없으면 완료 기준
+const FA_BASES = ['invoice', 'done', 'accrual', 'cash'];
+const faBasis = () => { const ok = basisList(); if (!ok.includes(S.fa.basis)) S.fa.basis = ok.includes('invoice') && (S.invs || []).length ? 'invoice' : 'done'; return S.fa.basis; };
 
 /* ---------- 재무상태 입력 항목 ---------- */
 const BS_FIELDS = [
   ['cash', '현금및현금성자산', 'ca', '통장 잔액 · 현금'],
   ['st_invest', '단기금융상품', 'ca', '정기예금 등 1년 안 만기'],
-  ['ar', '매출채권 (미수금)', 'ca', '비우면 자동: 수주액 − 입금 (부가세 별도)'],
+  ['ar', '매출채권 (미수금)', 'ca', '비우면 자동: 매출로 잡힌 금액 − 입금 (부가세 별도)'],
   ['other_quick', '기타 당좌자산', 'ca', '선급금 · 미수금 · 부가세대급금'],
   ['inventory', '재고자산', 'ca', '없으면 0'],
   ['invest', '투자자산', 'nca', '장기 보유 주식 · 출자금'],
   ['tangible', '유형자산', 'nca', '장비 · 차량 · 비품 (감가상각 후)'],
   ['intangible', '무형자산', 'nca', '소프트웨어 · 상표권'],
   ['other_noncur', '기타 비유동자산', 'nca', '임차보증금 등'],
-  ['ap', '매입채무 (외주 미지급)', 'cl', '비우면 자동: 외주비 − 지급 (부가세 별도)'],
+  ['ap', '매입채무 (외주 미지급)', 'cl', '비우면 자동: 비용으로 잡힌 외주비 − 지급 (부가세 별도)'],
   ['st_borrow', '단기차입금', 'cl', '1년 안에 갚을 대출'],
   ['other_cur_liab', '기타 유동부채', 'cl', '미지급금 · 예수금 · 부가세예수금'],
   ['lt_borrow', '장기차입금', 'ncl', ''],
@@ -37,30 +39,61 @@ const BS_FIELDS = [
 const BS_GROUPS = [['ca', '유동자산'], ['nca', '비유동자산'], ['cl', '유동부채'], ['ncl', '비유동부채'], ['eq', '자본']];
 const AUTO_KEYS = ['ar', 'ap'];
 
-/* ---------- 자동 계산: 매출채권 · 매입채무 (기준일까지) ---------- */
-function autoAR(D) {
-  const paid = {};
-  for (const x of S.pays) if (x.paid_on <= D) paid[x.project_id] = (paid[x.project_id] || 0) + (x.kind === '환불' ? -1 : 1) * Number(x.amount);
-  return sum(S.projects.filter(p => p.status !== '취소' && projCur(p.id) === 'KRW' && p.ordered_on <= D),
-    p => Math.max(0, (Number((S.money[p.id] || {}).amount) || 0) - (paid[p.id] || 0)));
+/* ---------- 자동 계산: 매출채권 · 선수금 · 매입채무 · 선급금 (기준일까지, 매출 인식 기준에 맞춰) ----------
+ * 기준일까지 매출로 잡힌 금액(인식액)과 실제 입금을 비교
+ *  · 인식액 > 입금 → 매출채권(받을 돈)      · 입금 > 인식액 → 선수금(일 하기 전에 먼저 받은 돈, 부채)
+ *  · 외주비 인식액 > 지급 → 매입채무(줄 돈) · 지급 > 인식액 → 선급금(먼저 준 돈, 자산)
+ * 입금 기준(cash)은 재무상태를 수주 기준으로 계산 */
+function recogTo(D, basis) {
+  const b = basis === 'cash' ? 'accrual' : basis, rev = {}, cost = {}, amt = pid => Number((S.money[pid] || {}).amount) || 0, C = o => Number((S.omoney[o.id] || {}).cost) || 0;
+  const live = S.projects.filter(p => projCur(p.id) === 'KRW'), ids = new Set(live.map(p => p.id));
+  if (b === 'invoice') {
+    for (const x of S.invs || []) if (x.issued_on <= D && ids.has(x.project_id)) rev[x.project_id] = (rev[x.project_id] || 0) + Number(x.amount);
+    for (const o of S.outs) if (o.project_id in rev) { const A = amt(o.project_id); cost[o.id] = A > 0 ? C(o) * Math.min(1, Math.max(0, rev[o.project_id] / A)) : C(o); }
+  } else {
+    const ok = b === 'done' ? p => p.status === '완료' && doneDate(p) <= D : p => p.status !== '취소' && p.ordered_on <= D;
+    for (const p of live) if (ok(p)) rev[p.id] = amt(p.id);
+    for (const o of S.outs) if (o.project_id in rev) cost[o.id] = C(o);
+  }
+  return { rev, cost, ids };
 }
-function autoAP(D) {
-  const pmap = by(S.projects, 'id'), paid = {};
-  for (const x of S.opays) if (x.paid_on <= D) paid[x.outsourcing_id] = (paid[x.outsourcing_id] || 0) + Number(x.amount);
-  return sum(S.outs.filter(o => { const p = pmap[o.project_id]; return p && p.status !== '취소' && projCur(p.id) === 'KRW' && p.ordered_on <= D; }),
-    o => Math.max(0, (Number((S.omoney[o.id] || {}).cost) || 0) - (paid[o.id] || 0)));
+function autoRecv(D, basis) {
+  const { rev, ids } = recogTo(D, basis), paid = {}, cancel = new Set(S.projects.filter(p => p.status === '취소').map(p => p.id));
+  for (const x of S.pays) if (x.paid_on <= D && ids.has(x.project_id)) paid[x.project_id] = (paid[x.project_id] || 0) + (x.kind === '환불' ? -1 : 1) * Number(x.amount);
+  let ar = 0, adv = 0;
+  for (const pid of new Set([...Object.keys(rev), ...Object.keys(paid)].map(Number))) {
+    if (cancel.has(pid) && !(pid in rev)) continue;   // 취소된 프로젝트의 입금은 환불 처리로 정리
+    const d = (rev[pid] || 0) - (paid[pid] || 0);
+    if (d > 0) ar += d; else adv -= d;
+  }
+  return { ar, adv };
 }
+function autoPay(D, basis) {
+  const { cost, ids } = recogTo(D, basis), omap = by(S.outs, 'id'), paid = {}, cancel = new Set(S.projects.filter(p => p.status === '취소').map(p => p.id));
+  for (const x of S.opays) { const o = omap[x.outsourcing_id]; if (o && x.paid_on <= D && ids.has(o.project_id)) paid[o.id] = (paid[o.id] || 0) + Number(x.amount); }
+  let ap = 0, pre = 0;
+  for (const oid of new Set([...Object.keys(cost), ...Object.keys(paid)].map(Number))) {
+    if (cancel.has(omap[oid].project_id) && !(oid in cost)) continue;
+    const d = (cost[oid] || 0) - (paid[oid] || 0);
+    if (d > 0) ap += d; else pre -= d;
+  }
+  return { ap, pre };
+}
+const autoAR = (D, basis = faBasis()) => autoRecv(D, basis).ar;
+const autoAP = (D, basis = faBasis()) => autoPay(D, basis).ap;
 
 /* ---------- 재무상태표 (기준일 1개) ---------- */
-function bsOf(b) {
+function bsOf(b, basis = faBasis()) {
   if (!b) return null;
   const v = k => Number(b[k]) || 0;
-  const ar = b.ar == null ? autoAR(b.as_of) : v('ar'), ap = b.ap == null ? autoAP(b.as_of) : v('ap');
-  const cash = v('cash'), quick = cash + v('st_invest') + ar + v('other_quick'), inv = v('inventory'), ca = quick + inv;
+  // 매출채권 · 매입채무를 직접 입력했으면 장부 숫자를 쓰는 것으로 보고 선수금 · 선급금 자동 계산도 끔 (기타 유동부채 · 기타 당좌자산에 넣기)
+  const R = b.ar == null ? autoRecv(b.as_of, basis) : { ar: v('ar'), adv: 0 }, Q = b.ap == null ? autoPay(b.as_of, basis) : { ap: v('ap'), pre: 0 };
+  const ar = R.ar, adv = R.adv, ap = Q.ap, pre = Q.pre;
+  const cash = v('cash'), quick = cash + v('st_invest') + ar + pre + v('other_quick'), inv = v('inventory'), ca = quick + inv;
   const invest = v('invest'), tangible = v('tangible'), nca = invest + tangible + v('intangible') + v('other_noncur');
-  const cl = ap + v('st_borrow') + v('other_cur_liab'), ncl = v('lt_borrow') + v('bonds') + v('other_noncur_liab');
+  const cl = ap + adv + v('st_borrow') + v('other_cur_liab'), ncl = v('lt_borrow') + v('bonds') + v('other_noncur_liab');
   const assets = ca + nca, liab = cl + ncl, equity = assets - liab, capital = v('capital');
-  return { as_of: b.as_of, b, ar, ap, arAuto: b.ar == null, apAuto: b.ap == null, cash, quick, inv, ca, invest, tangible, nca, cl, ncl,
+  return { as_of: b.as_of, b, ar, ap, adv, pre, arAuto: b.ar == null, apAuto: b.ap == null, cash, quick, inv, ca, invest, tangible, nca, cl, ncl,
     assets, liab, equity, capital, retained: equity - capital, debt: v('st_borrow') + v('lt_borrow') + v('bonds'),
     employees: b.employees != null ? Number(b.employees) : approvedMembers().length, shares: b.shares != null ? Number(b.shares) : null, dividends: v('dividends') };
 }
@@ -316,13 +349,14 @@ function renderFa(v) {
   if (!isFin()) { v.innerHTML = '<div class="empty">대표·재무 권한이 필요합니다.</div>'; return; }
   if (S.accOff) { v.innerHTML = `<div class="empty">${esc(NEED_06)}</div>`; return; }
   if (S.faOff || !hasPL()) { v.innerHTML = `<div class="empty">${esc(NEED_07)}</div>`; return; }
+  faBasis();
   const F = S.fa, A = faCompute(F.year, F.basis), dg = faDiag(A), sm = faSummary(A);
-  const years = [...new Set([String(new Date().getFullYear()), ...S.projects.map(p => p.ordered_on.slice(0, 4)), ...S.pays.map(x => x.paid_on.slice(0, 4)),
+  const years = [...new Set([String(new Date().getFullYear()), ...S.projects.map(p => p.ordered_on.slice(0, 4)), ...S.projects.filter(p => p.done_on).map(p => p.done_on.slice(0, 4)), ...(S.invs || []).map(x => x.issued_on.slice(0, 4)), ...S.pays.map(x => x.paid_on.slice(0, 4)),
     ...S.exps.map(e => e.spent_on.slice(0, 4)), ...(S.bals || []).map(b => b.as_of.slice(0, 4))])].filter(y => y <= String(new Date().getFullYear())).sort().reverse();
   const head = `<div class="filters">
     <select data-fa="year" aria-label="연도">${opts(years.map(y => [y, y + '년']), F.year)}</select>
-    <div class="seg inline" data-fabasis>${[['accrual', '수주 기준 (발생주의)'], ['cash', '입금 기준']].map(([k, l]) => `<button type="button" data-b="${k}" class="${F.basis === k ? 'on' : ''}">${l}</button>`).join('')}</div>
-    <span class="dim" style="font-size:.8rem">${A.P.full ? `${A.P.y}년 1년` : `${A.P.y}년 1/1 ~ ${A.P.to.slice(5).replace('-', '/')} (${A.P.days}일 · 회전율 등은 연환산)`} · 전기 = 전년 같은 기간</span>
+    <div class="seg inline" data-fabasis>${FA_BASES.filter(k => basisList().includes(k)).map(k => `<button type="button" data-b="${k}" class="${F.basis === k ? 'on' : ''}">${BASES[k].name}</button>`).join('')}</div>
+    <span class="dim" style="font-size:.8rem">${A.P.full ? `${A.P.y}년 1년` : `${A.P.y}년 1/1 ~ ${A.P.to.slice(5).replace('-', '/')} (${A.P.days}일 · 회전율 등은 연환산)`} · 전기 = 전년 같은 기간 · ${esc(BASES[F.basis].hint)}</span>
     <button class="btn sm xls" type="button" data-xls="fa">⬇ 엑셀 (재무분석 ${A.P.y})</button>
   </div>`;
 
@@ -356,10 +390,10 @@ function bsStatement(A) {
     <div class="bsbars"><div><span class="dim">자산</span>${bar([['유동자산', E.ca, 'c1'], ['비유동자산', E.nca, 'c2']], tot)}</div>
       <div><span class="dim">부채 · 자본</span>${bar([['유동부채', E.cl, 'c3'], ['비유동부채', E.ncl, 'c4'], ['자본', Math.max(E.equity, 0), 'c5']], tot)}</div></div>
     <div class="tblwrap"><table class="fa-bs"><thead><tr><th>과목</th><th class="r">기말</th><th class="r">기초</th><th class="r">증감</th><th class="r">구성비</th></tr></thead><tbody>
-      ${row('<b>유동자산</b>', 'ca', 'grp')}${row('　당좌자산', 'quick')}${row('　　현금및현금성자산', 'cash')}${row('　　매출채권', 'ar', '', E.arAuto ? '자동' : '')}${row('　재고자산', 'inv')}
+      ${row('<b>유동자산</b>', 'ca', 'grp')}${row('　당좌자산', 'quick')}${row('　　현금및현금성자산', 'cash')}${row('　　매출채권', 'ar', '', E.arAuto ? '자동' : '')}${E.pre ? row('　　선급금 (외주 먼저 지급)', 'pre', '', '자동') : ''}${row('　재고자산', 'inv')}
       ${row('<b>비유동자산</b>', 'nca', 'grp')}${row('　투자자산', 'invest')}${row('　유형자산', 'tangible')}
       ${row('<b>자산 총계</b>', 'assets', 'tot')}
-      ${row('<b>유동부채</b>', 'cl', 'grp')}${row('　매입채무', 'ap', '', E.apAuto ? '자동' : '')}${row('<b>비유동부채</b>', 'ncl', 'grp')}${row('　총차입금', 'debt', '', '단기+장기+사채')}
+      ${row('<b>유동부채</b>', 'cl', 'grp')}${row('　매입채무', 'ap', '', E.apAuto ? '자동' : '')}${E.adv ? row('　선수금 (먼저 받은 돈)', 'adv', '', '자동') : ''}${row('<b>비유동부채</b>', 'ncl', 'grp')}${row('　총차입금', 'debt', '', '단기+장기+사채')}
       ${row('<b>부채 총계</b>', 'liab', 'tot')}
       ${row('<b>자본 총계</b>', 'equity', 'tot', '자산 − 부채')}${row('　자본금', 'capital')}${row('　이익잉여금 등', 'retained', '', '자동')}
     </tbody></table></div></div>`;
@@ -372,7 +406,7 @@ function isStatement(A) {
     return `<tr class="${cls}"><td>${name}${sub ? ` <span class="dim">${sub}</span>` : ''}</td><td class="r num ${a < 0 ? 'neg' : ''}">${fmtMoney(a)}</td><td class="r num dim">${I.sales ? (a / I.sales * 100).toFixed(1) + '%' : '—'}</td>
       <td class="r num dim">${Ip ? fmtMoney(b) : '—'}</td><td class="r num ${gr != null && gr < 0 ? 'neg' : ''}">${gr == null ? '—' : (gr >= 0 ? '+' : '') + gr.toFixed(1) + '%'}</td></tr>`;
   };
-  return `<div class="panel"><h3>요약 손익계산서 <span class="dim">${A.P.y}년${A.P.full ? '' : ` 1/1 ~ ${A.P.to.slice(5).replace('-', '/')}`} · ${S.fa.basis === 'cash' ? '입금 기준' : '수주 기준'}</span></h3>
+  return `<div class="panel"><h3>요약 손익계산서 <span class="dim">${A.P.y}년${A.P.full ? '' : ` 1/1 ~ ${A.P.to.slice(5).replace('-', '/')}`} · ${BASES[S.fa.basis].name}</span></h3>
     <div class="tblwrap"><table class="fa-is"><thead><tr><th>과목</th><th class="r">당기</th><th class="r">매출 대비</th><th class="r">전기</th><th class="r">증감률</th></tr></thead><tbody>
       ${row('<b>Ⅰ. 매출액</b>', 'sales', 'grp')}
       ${row('<b>Ⅱ. 매출원가</b>', 'cogs', 'grp')}${row('　외주비', 'out')}${row('　프로젝트 직접 경비', 'direct')}${row('　매출원가로 구분한 경비', 'cogsX')}
@@ -383,7 +417,7 @@ function isStatement(A) {
       ${row('<b>Ⅷ. 법인세차감전순이익</b>', 'ebt', 'tot')}${row('Ⅸ. 법인세비용', 'tax')}
       ${row('<b>Ⅹ. 당기순이익</b>', 'net', 'tot net')}
     </tbody></table></div>
-    <p class="note">모든 금액은 공급가액(부가세 별도)입니다. 외주비는 ${S.fa.basis === 'cash' ? '그 기간에 지급한 금액' : '그 기간에 수주한 프로젝트의 외주비'}, 경비는 📒 회계에 기록한 날짜 기준입니다. 경비가 어느 줄에 들어갈지는 ⚙ 설정 → 계정과목의 "손익 구분"으로 정합니다.</p></div>`;
+    <p class="note">모든 금액은 공급가액(부가세 별도)입니다. 매출 · 외주비: ${esc(BASES[S.fa.basis].hint)}. 경비는 📒 회계에 기록한 날짜 기준입니다. 경비가 어느 줄에 들어갈지는 ⚙ 설정 → 계정과목의 "손익 구분"으로 정합니다.</p></div>`;
 }
 
 function isMonthly(A) {
@@ -424,7 +458,7 @@ function balPanel() {
         <td class="r num">${fmtMoney(x.assets)}</td><td class="r num">${fmtMoney(x.liab)}</td><td class="r num ${x.equity <= 0 ? 'neg' : ''}">${fmtMoney(x.equity)}</td><td class="dim">${esc(b.memo || '')}</td>
         <td class="r nowrap"><button class="btn xs" type="button" data-baledit="${b.id}">수정</button> <button class="btn xs danger" type="button" data-baldel="${b.id}">삭제</button></td></tr>`; }).join('')}
     </tbody></table></div>` : (open ? '' : '<p class="dim" style="font-size:.86rem">아직 입력한 기준일이 없습니다. 작년 12월 31일과 지난달 말 잔액을 넣으면 전년 대비 · 평균잔액 지표까지 계산됩니다.</p>')}
-    <p class="note">자본 합계는 자산 − 부채로 자동 계산되고, 자본금을 뺀 나머지가 이익잉여금 등으로 표시됩니다. 매출채권 · 매입채무 칸을 비워 두면 그 기준일까지의 수주 · 입금 · 외주 기록으로 자동 계산합니다. 앱 금액은 부가세 별도라, 세무 장부(부가세 포함)의 매출채권과 비교할 때는 자동값 × 1.1 로 보세요. 장부 숫자를 그대로 쓰려면 직접 입력하세요.</p></div>`;
+    <p class="note">자본 합계는 자산 − 부채로 자동 계산되고, 자본금을 뺀 나머지가 이익잉여금 등으로 표시됩니다. 매출채권 · 매입채무 칸을 비워 두면 위에서 고른 매출 기준(${esc(BASES[F.basis].name)})에 맞춰 그 기준일까지의 기록으로 자동 계산하고, 먼저 받은 돈은 선수금(부채) · 먼저 준 외주비는 선급금(자산)으로 넣습니다. 직접 입력하면 선수금 · 선급금 자동 계산은 꺼지니 기타 유동부채 · 기타 당좌자산에 넣어 주세요. 앱 금액은 부가세 별도라, 세무 장부(부가세 포함)의 매출채권과 비교할 때는 자동값 × 1.1 로 보세요. 장부 숫자를 그대로 쓰려면 직접 입력하세요.</p></div>`;
 }
 
 function bindFa(v) {
@@ -464,12 +498,12 @@ function bindFa(v) {
 /* ---------- ⬇ 엑셀 ---------- */
 function exportFa() {
   const F = S.fa, A = faCompute(F.year, F.basis), dg = faDiag(A), { I, Ip, E, B } = A;
-  const basisName = F.basis === 'cash' ? '입금 기준' : '수주 기준';
+  const basisName = BASES[faBasis()].name;
   const r1 = v => v == null ? '' : Math.round(v * 100) / 100;
   const diag = [['구분', '판정', '계산된 지표 수', '양호'], ...dg.map(d => [d.name, d.lv === 'na' ? '자료 부족' : LV[d.lv], d.n, d.good || 0]),
     [], ['기간', `${A.P.from} ~ ${A.P.to}`], ['기준', basisName], ['기말 재무상태', E ? E.as_of : '없음'], ['기초 재무상태', B ? B.as_of : '없음'], ['내려받은 날', today()]];
-  const bsRows = [['과목', '기말', '기초', '증감'], ...[['유동자산', 'ca'], ['당좌자산', 'quick'], ['현금및현금성자산', 'cash'], ['매출채권', 'ar'], ['재고자산', 'inv'], ['비유동자산', 'nca'], ['투자자산', 'invest'], ['유형자산', 'tangible'],
-    ['자산 총계', 'assets'], ['유동부채', 'cl'], ['매입채무', 'ap'], ['비유동부채', 'ncl'], ['총차입금', 'debt'], ['부채 총계', 'liab'], ['자본 총계', 'equity'], ['자본금', 'capital'], ['이익잉여금 등', 'retained']]
+  const bsRows = [['과목', '기말', '기초', '증감'], ...[['유동자산', 'ca'], ['당좌자산', 'quick'], ['현금및현금성자산', 'cash'], ['매출채권', 'ar'], ['선급금', 'pre'], ['재고자산', 'inv'], ['비유동자산', 'nca'], ['투자자산', 'invest'], ['유형자산', 'tangible'],
+    ['자산 총계', 'assets'], ['유동부채', 'cl'], ['매입채무', 'ap'], ['선수금', 'adv'], ['비유동부채', 'ncl'], ['총차입금', 'debt'], ['부채 총계', 'liab'], ['자본 총계', 'equity'], ['자본금', 'capital'], ['이익잉여금 등', 'retained']]
     .map(([l, k]) => [l, E ? E[k] : '', B ? B[k] : '', E && B ? E[k] - B[k] : ''])];
   const isRows = [['과목', '당기', '매출 대비(%)', '전기', '증감률(%)'], ...[['매출액', 'sales'], ['매출원가', 'cogs'], ['  외주비', 'out'], ['  프로젝트 직접 경비', 'direct'], ['  매출원가 구분 경비', 'cogsX'], ['매출총이익', 'gross'],
     ['판매비와관리비', 'sga'], ['  인건비', 'labor'], ['  감가상각비', 'depr'], ['영업이익', 'op'], ['영업외수익', 'nonopInc'], ['영업외비용', 'nonopExp'], ['  이자비용', 'interest'], ['법인세차감전순이익', 'ebt'], ['법인세비용', 'tax'], ['당기순이익', 'net']]

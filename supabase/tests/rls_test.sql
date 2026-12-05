@@ -14,6 +14,7 @@ begin;
 \i supabase/05_history_company.sql
 \i supabase/06_accounting.sql
 \i supabase/07_financials.sql
+\i supabase/08_tax_invoices.sql
 
 -- 테스트 도우미 ------------------------------------------------
 create schema tst;
@@ -43,7 +44,7 @@ grant execute on all functions in schema tst to anon, authenticated;
 -- (로그인 계정 auth.users 는 건드리지 않음)
 truncate public.members, public.clients, public.vendors, public.vendor_accounts, public.projects,
   public.outsourcings, public.project_money, public.project_payments,
-  public.outsourcing_money, public.outsourcing_payments, public.project_refs, public.audit_log, public.expenses, public.fin_balances;
+  public.outsourcing_money, public.outsourcing_payments, public.project_refs, public.audit_log, public.expenses, public.fin_balances, public.tax_invoices;
 
 -- 사용자 준비 ---------------------------------------------------
 update public.app_config set owner_email = 'Boss@hangil.test' where id;
@@ -461,6 +462,36 @@ set local role anon;
 select set_config('request.jwt.claims', '', true);
 select tst.ok('비로그인: 재무상태 잔액 차단', tst.fails('select * from public.fin_balances')
   and tst.fails($q$insert into public.fin_balances(as_of) values ('2025-01-01')$q$));
+reset role;
+
+-- ============ 🧾 세금계산서 발행 기록 =============
+set local role authenticated;
+select tst.as_user('fin@hangil.test');
+insert into public.projects(title) values ('세금계산서 테스트');
+select tst.ok('재무: 세금계산서 발행 기록', tst.affected($q$insert into public.tax_invoices(project_id, issued_on, amount, memo) values ((select max(id) from public.projects where title = '세금계산서 테스트'), '2025-03-31', 1000000, '1차')$q$) = 1);
+select tst.ok('재무: 수정세금계산서(음수) 기록', tst.affected($q$insert into public.tax_invoices(project_id, issued_on, amount) values ((select max(id) from public.projects where title = '세금계산서 테스트'), '2025-04-10', -100000)$q$) = 1);
+select tst.ok('재무: 0원 세금계산서 차단', tst.fails($q$insert into public.tax_invoices(project_id, amount) values ((select max(id) from public.projects where title = '세금계산서 테스트'), 0)$q$));
+select tst.ok('이력: 세금계산서 발행 기록 (금액 이력 · 프로젝트 연결)',
+  (select count(*) = 2 and bool_and(money and project_id is not null) from public.audit_log where tbl = 'tax_invoices' and op = 'INSERT'));
+reset role;
+
+set local role authenticated;
+select tst.as_user('staff@hangil.test');
+select tst.ok('직원: 세금계산서 안 보임', tst.cnt('select * from public.tax_invoices') = 0);
+select tst.ok('직원: 세금계산서 기록 차단', tst.fails($q$insert into public.tax_invoices(project_id, amount) values ((select min(id) from public.projects), 1000)$q$));
+select tst.ok('직원: 세금계산서 변경 이력 안 보임', tst.cnt($q$select * from public.audit_log where tbl = 'tax_invoices'$q$) = 0);
+reset role;
+
+set local role authenticated;
+select tst.as_user('boss@hangil.test');
+select tst.ok('대표: 세금계산서 보기 · 삭제', tst.cnt('select * from public.tax_invoices') = 2
+  and tst.affected($q$delete from public.tax_invoices where amount < 0$q$) = 1);
+reset role;
+
+set local role anon;
+select set_config('request.jwt.claims', '', true);
+select tst.ok('비로그인: 세금계산서 차단', tst.fails('select * from public.tax_invoices')
+  and tst.fails($q$insert into public.tax_invoices(project_id, amount) values (1, 1000)$q$));
 reset role;
 
 \echo '=== 모든 권한 테스트 통과 — ROLLBACK (DB 변경 없음) ==='

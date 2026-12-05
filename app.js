@@ -28,7 +28,7 @@ let sb = null;
 const S = {
   user: null, member: null,
   members: [], clients: [], vendors: [], projects: [], trash: [], outs: [], refs: [],
-  fin: {}, ofin: {}, money: {}, pays: [], omoney: {}, opays: [], vacc: {}, accts: [], exps: [], bals: [],
+  fin: {}, ofin: {}, money: {}, pays: [], omoney: {}, opays: [], vacc: {}, accts: [], exps: [], bals: [], invs: [],
   view: 'list',
   f: { q: '', client: '', manager: '', status: 'open', from: '', to: '' },
   cur: 'KRW', year: String(new Date().getFullYear()), period: 'year',
@@ -150,7 +150,7 @@ async function loadAll() {
   S.trash = projects.filter(p => p.deleted_at);
   const meRow = members.find(x => x.id === S.user.id); if (meRow) S.member = meRow;
   if (isFin()) {
-    const [fin, ofin, money, pays, omoney, opays, vacc, accts, exps, bals] = await Promise.all([
+    const [fin, ofin, money, pays, omoney, opays, vacc, accts, exps, bals, invs] = await Promise.all([
       fetchAll('project_finance', [['project_id', true]]),
       fetchAll('outsourcing_finance', [['outsourcing_id', true]]),
       fetchAll('project_money', [['project_id', true]]),
@@ -162,11 +162,13 @@ async function loadAll() {
       fetchAll('account_codes', [['sort', true], ['id', true]]).then(r => { S.accOff = false; return r; }, () => { S.accOff = true; return []; }),
       fetchAll('expenses', [['spent_on', true], ['id', true]]).catch(() => []),
       // 📊 재무분석 표(07_financials.sql)가 아직 없으면 재무분석 화면만 안내
-      fetchAll('fin_balances', [['as_of', true]]).then(r => { S.faOff = false; return r; }, () => { S.faOff = true; return []; })
+      fetchAll('fin_balances', [['as_of', true]]).then(r => { S.faOff = false; return r; }, () => { S.faOff = true; return []; }),
+      // 🧾 세금계산서 표(08_tax_invoices.sql)가 아직 없으면 세금계산서 칸 · 기준만 숨김
+      fetchAll('tax_invoices', [['issued_on', true], ['id', true]]).then(r => { S.invOff = false; return r; }, () => { S.invOff = true; return []; })
     ]);
-    Object.assign(S, { fin: by(fin, 'project_id'), ofin: by(ofin, 'outsourcing_id'), money: by(money, 'project_id'), pays, omoney: by(omoney, 'outsourcing_id'), opays, vacc: by(vacc, 'vendor_id'), accts, exps, bals });
+    Object.assign(S, { fin: by(fin, 'project_id'), ofin: by(ofin, 'outsourcing_id'), money: by(money, 'project_id'), pays, omoney: by(omoney, 'outsourcing_id'), opays, vacc: by(vacc, 'vendor_id'), accts, exps, bals, invs });
   } else {
-    Object.assign(S, { fin: {}, ofin: {}, money: {}, pays: [], omoney: {}, opays: [], vacc: {}, accts: [], exps: [], bals: [] });
+    Object.assign(S, { fin: {}, ofin: {}, money: {}, pays: [], omoney: {}, opays: [], vacc: {}, accts: [], exps: [], bals: [], invs: [] });
   }
   const curs = currencies();
   if (!curs.includes(S.cur)) S.cur = curs[0] || 'KRW';
@@ -684,7 +686,7 @@ function projectModal(pid, keepScroll, focus) {
           <label class="fld"><span>메모</span><input name="memo"></label>
           <button class="btn pri" type="submit">+ 입금 기록</button>
         </form>
-      </div>`;
+      </div>${invSection(pid, x, cur)}`;
     }
     const os = outsOf(pid);
     html += `<div class="sect" id="secOut"><h3>🤝 외주 <span class="dim" style="font-weight:500">${os.length}건</span></h3>
@@ -808,6 +810,7 @@ function bindProjectModal(body, p, isNew, cur) {
     try { await run(sb.from('project_payments').insert({ project_id: pid, kind: f.kind, amount, paid_on: f.paid_on, method: nz(f.method?.trim()), memo: nz(f.memo?.trim()) }), '입금을 기록했습니다.'); } catch { return; }
     refresh();
   };
+  bindInvoices(body, pid);
   $$('[data-delpay]', body).forEach(b => b.onclick = async () => {
     if (!confirm('이 입금 기록을 삭제할까요?')) return;
     try { await run(sb.from('project_payments').delete().eq('id', b.dataset.delpay), '삭제했습니다.'); } catch { return; }

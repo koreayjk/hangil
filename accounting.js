@@ -15,6 +15,19 @@ const acctOf = id => S.accts.find(a => a.id === id) || { name: '(삭제된 과�
 const acctLabel = a => a.name + (a.code ? ` (${a.code})` : '');
 const won = n => (Math.round(Number(n) || 0)).toLocaleString('ko-KR');
 const pad2 = n => String(n).padStart(2, '0');
+// 매출 인식 기준
+//  · cash     입금 기준: 실제 들어온 입금 · 실제 지급한 외주비 (통장과 맞춰 볼 때)
+//  · accrual  수주 기준: 수주일에 수주액 전체 · 그 프로젝트 외주비 (영업 실적)
+//  · done     완료 기준: 완료일에 수주액 전체 · 그 프로젝트 외주비 (완료일 없으면 마감일 → 수주일)
+//  · invoice  세금계산서 기준: 발행일에 발행 공급가액 · 외주비는 수주액 대비 발행 비율만큼 (세무 장부와 같은 기준)
+const BASES = {
+  cash: { name: '입금 기준', rev: '매출 (입금)', out: '외주비 (지급)', hint: '실제 들어오고 나간 날짜 기준' },
+  accrual: { name: '수주 기준', rev: '매출 (수주액)', out: '외주비', hint: '수주일에 수주액 전체 · 취소 제외' },
+  done: { name: '완료 기준', rev: '매출 (완료)', out: '외주비', hint: '완료일에 수주액 전체 · 완료 안 된 프로젝트는 아직 매출 아님' },
+  invoice: { name: '세금계산서 기준', rev: '매출 (세금계산서)', out: '외주비 (발행 비율)', hint: '세금계산서 발행일 기준 · 외주비는 발행한 비율만큼 · 세무 장부와 같은 기준' }
+};
+const basisList = () => Object.keys(BASES).filter(k => k !== 'invoice' || !S.invOff);
+const doneDate = p => p.done_on || p.due_date || p.ordered_on;
 // 손익 구분 · 분석 표시 (supabase/07_financials.sql)
 const PL_CLASS = [['cogs', '매출원가'], ['sga', '판매비와관리비'], ['nonop_inc', '영업외수익'], ['nonop_exp', '영업외비용'], ['tax', '법인세비용']];
 const PL_TAGS = [['labor', '인건비'], ['interest', '이자비용'], ['interest_inc', '이자수익'], ['depr', '감가상각비'], ['amort', '무형자산상각비'], ['dues', '조세공과'], ['bad_debt', '대손상각비']];
@@ -32,10 +45,25 @@ function accData(year, month, basis, range) {
       .map(x => ({ date: x.paid_on, pid: x.project_id, amt: x.kind === '환불' ? -Number(x.amount) : Number(x.amount), what: `입금 · ${x.kind}`, method: x.method, memo: x.memo }));
     out = S.opays.filter(x => { const o = omap[x.outsourcing_id]; return o && pmap[o.project_id] && krw(o.project_id) && inP(x.paid_on); })
       .map(x => { const o = omap[x.outsourcing_id]; return { date: x.paid_on, pid: o.project_id, vendor_id: o.vendor_id, amt: Number(x.amount), what: '외주 지급', method: x.method, memo: x.memo || o.task }; });
+  } else if (basis === 'invoice') {
+    // 세금계산서 발행분 = 매출, 외주비는 (발행액 ÷ 수주액) 비율만큼 같은 날 인식 (수주액이 0이면 첫 발행 때 전액)
+    const inv = (S.invs || []).filter(x => pmap[x.project_id] && krw(x.project_id));
+    rev = inv.filter(x => inP(x.issued_on)).map(x => ({ date: x.issued_on, pid: x.project_id, amt: Number(x.amount), what: '세금계산서', memo: x.memo }));
+    const first = {}; for (const x of [...inv].sort((a, b) => a.issued_on.localeCompare(b.issued_on) || a.id - b.id)) if (!(x.project_id in first)) first[x.project_id] = x.id;
+    out = [];
+    for (const x of inv) {
+      if (!inP(x.issued_on)) continue;
+      const A = Number(finOf(x.project_id).amount) || 0, ratio = A > 0 ? Number(x.amount) / A : (first[x.project_id] === x.id ? 1 : 0);
+      for (const o of S.outs.filter(o => o.project_id === x.project_id)) {
+        const amt = Math.round((Number((S.ofin[o.id] || {}).cost) || 0) * ratio);
+        if (amt) out.push({ date: x.issued_on, pid: o.project_id, vendor_id: o.vendor_id, amt, what: '외주비', memo: o.task });
+      }
+    }
   } else {
-    const ps = S.projects.filter(p => p.status !== '취소' && krw(p.id) && inP(p.ordered_on)), set = new Set(ps.map(p => p.id));
-    rev = ps.map(p => ({ date: p.ordered_on, pid: p.id, amt: Number(finOf(p.id).amount) || 0, what: '수주액' })).filter(r => r.amt);
-    out = S.outs.filter(o => set.has(o.project_id)).map(o => ({ date: pmap[o.project_id].ordered_on, pid: o.project_id, vendor_id: o.vendor_id,
+    const dateOf = basis === 'done' ? doneDate : p => p.ordered_on;
+    const ps = S.projects.filter(p => (basis === 'done' ? p.status === '완료' : p.status !== '취소') && krw(p.id) && inP(dateOf(p))), set = new Set(ps.map(p => p.id));
+    rev = ps.map(p => ({ date: dateOf(p), pid: p.id, amt: Number(finOf(p.id).amount) || 0, what: basis === 'done' ? '완료 · 수주액' : '수주액' })).filter(r => r.amt);
+    out = S.outs.filter(o => set.has(o.project_id)).map(o => ({ date: dateOf(pmap[o.project_id]), pid: o.project_id, vendor_id: o.vendor_id,
       amt: Number((S.ofin[o.id] || {}).cost) || 0, what: '외주비', memo: o.task })).filter(r => r.amt);
   }
   const all = S.exps.filter(e => inP(e.spent_on)).map(e => ({ date: e.spent_on, pid: pmap[e.project_id] ? e.project_id : null, account_id: e.account_id,
@@ -69,18 +97,19 @@ const rate = (n, base) => base ? pct(n / base * 100) : '—';
 function renderAcc(v) {
   if (!isFin()) { v.innerHTML = '<div class="empty">대표·재무 권한이 필요합니다.</div>'; return; }
   if (S.accOff) { v.innerHTML = `<div class="empty">${esc(NEED_06)}</div>`; return; }
+  if (!basisList().includes(S.acc.basis)) S.acc.basis = 'cash';
   const A = S.acc, yr = A.year, mo = A.month;
-  const years = [...new Set([String(new Date().getFullYear()), ...S.projects.map(p => p.ordered_on.slice(0, 4)), ...S.pays.map(x => x.paid_on.slice(0, 4)), ...S.exps.map(e => e.spent_on.slice(0, 4))])].sort().reverse();
+  const years = [...new Set([String(new Date().getFullYear()), ...S.projects.map(p => p.ordered_on.slice(0, 4)), ...S.projects.filter(p => p.done_on).map(p => p.done_on.slice(0, 4)), ...(S.invs || []).map(x => x.issued_on.slice(0, 4)), ...S.pays.map(x => x.paid_on.slice(0, 4)), ...S.exps.map(e => e.spent_on.slice(0, 4))])].sort().reverse();
   const d = accData(yr, mo, A.basis), label = mo ? `${yr}년 ${mo}월` : `${yr}년`;
-  const revName = A.basis === 'cash' ? '매출 (입금)' : '매출 (수주액)', outName = A.basis === 'cash' ? '외주비 (지급)' : '외주비';
+  const B = BASES[A.basis], revName = B.rev, outName = B.out;
   const foreign = currencies().length > 1;
   const accts = [...d.byAcct.values()].sort(acctSort), incs = [...d.byInc.values()].sort(acctSort);
 
   const head = `<div class="filters">
     <select data-acc="year" aria-label="연도">${opts(years.map(y => [y, y + '년']), yr)}</select>
     <select data-acc="month" aria-label="월">${opts([[0, '1년 전체'], ...Array.from({ length: 12 }, (_, i) => [i + 1, `${i + 1}월`])], mo)}</select>
-    <div class="seg inline" data-basis>${[['cash', '입금 기준'], ['accrual', '수주 기준']].map(([k, l]) => `<button type="button" data-b="${k}" class="${A.basis === k ? 'on' : ''}">${l}</button>`).join('')}</div>
-    <span class="dim" style="font-size:.8rem">${A.basis === 'cash' ? '실제 들어오고 나간 날짜 기준' : '수주일 기준 · 취소 제외'} · 경비는 경비 날짜 기준 · 모든 금액 공급가액(부가세 별도)${foreign ? ' · 원화(KRW)만' : ''}</span>
+    <div class="seg inline" data-basis>${basisList().map(k => `<button type="button" data-b="${k}" class="${A.basis === k ? 'on' : ''}">${BASES[k].name}</button>`).join('')}</div>
+    <span class="dim" style="font-size:.8rem">${B.hint} · 경비는 경비 날짜 기준 · 모든 금액 공급가액(부가세 별도)${foreign ? ' · 원화(KRW)만' : ''}</span>
     <button class="btn sm xls" type="button" data-xls="acc">⬇ 엑셀 (${esc(label)})</button>
   </div>`;
   const cards = `<div class="cards">
@@ -200,8 +229,7 @@ function bindAcc(v) {
 /* ---------- ⬇ 엑셀 ---------- */
 function exportAcc() {
   const A = S.acc, yr = A.year, mo = A.month, d = accData(yr, mo, A.basis), label = mo ? `${yr}년 ${mo}월` : `${yr}년`;
-  const basisName = A.basis === 'cash' ? '입금 기준' : '수주 기준';
-  const revName = A.basis === 'cash' ? '매출 (입금)' : '매출 (수주액)', outName = A.basis === 'cash' ? '외주비 (지급)' : '외주비';
+  const basisName = BASES[A.basis].name, revName = BASES[A.basis].rev, outName = BASES[A.basis].out;
   const r1 = (n, base) => base ? Math.round(n / base * 1000) / 10 : '';
   const accts = [...d.byAcct.values()].sort(acctSort);
   const pl = [['구분', '계정과목', '자금코드', '건수', '금액', '매출 대비(%)'],
@@ -240,6 +268,41 @@ function exportAcc() {
     ['거래처별 지출', pts, { numCols: [1, 2, 3, 4], widths: [22, 8, 14, 14, 14] }],
     ['상세 내역', ledger, { numCols: [5, 6], widths: [11, 6, 20, 18, 26, 13, 13, 10, 28] }]
   ], `한길_회계_${label.replace(/\s/g, '')}_${basisName.replace(/\s/g, '')}.xlsx`);
+}
+
+/* ---------- 프로젝트 상세: 🧾 세금계산서 발행 기록 (08_tax_invoices.sql) ---------- */
+function invSection(pid, x, cur) {
+  if (S.invOff) return '';
+  const list = (S.invs || []).filter(v => v.project_id === pid).sort((a, b) => a.issued_on.localeCompare(b.issued_on) || a.id - b.id);
+  const issued = sum(list, v => v.amount), left = (Number(x.amount) || 0) - issued;
+  return `<div class="sect inv-box" id="invBox"><h3>🧾 세금계산서 발행 <span class="dim" style="font-weight:500;font-size:.78rem">매출을 세금계산서 기준으로 볼 때 씀 · 공급가액(부가세 별도) · 수정세금계산서는 마이너스 체크</span></h3>
+    <div class="chips"><div class="chip">발행 합계<b>${fmtMoney(issued, cur)}</b></div><div class="chip ${left > 0 ? 'warn' : left < 0 ? 'bad' : 'good'}">${left < 0 ? '수주액보다 많이 발행' : '미발행'}<b>${fmtMoney(Math.abs(left), cur)}</b></div></div>
+    ${list.length ? `<div class="inv-scroll"><table class="mini"><thead><tr><th>발행일</th><th class="r">공급가액</th><th class="r">부가세</th><th>메모</th><th></th></tr></thead><tbody>
+      ${list.map(v => `<tr><td class="num">${esc(v.issued_on)}</td><td class="r num ${v.amount < 0 ? 'neg' : ''}">${fmtMoney(v.amount, cur)}</td><td class="r num dim">${fmtMoney(Math.round(v.amount * 0.1), cur)}</td><td class="dim">${esc(v.memo || '')}</td>
+        <td class="r"><button class="btn xs danger" type="button" data-delinv="${v.id}" aria-label="세금계산서 기록 삭제">삭제</button></td></tr>`).join('')}</tbody></table></div>` : ''}
+    <form class="addrow" id="invForm">
+      <label class="fld"><span>발행일</span><input type="date" name="issued_on" value="${today()}" required></label>
+      <label class="fld"><span>공급가액 <span class="vat">부가세 별도</span></span><input name="amount" data-money data-vat inputmode="decimal" placeholder="${left > 0 ? Number(left).toLocaleString('ko-KR') : '0'}"></label>
+      <label class="fld"><span>메모</span><input name="memo" placeholder="예: 계약금분 · 3월분"></label>
+      <label class="chk"><input type="checkbox" name="minus"> 수정(마이너스)</label>
+      <button class="btn pri" type="submit">+ 발행 기록</button>
+    </form></div>`;
+}
+function bindInvoices(body, pid) {
+  const f = $('#invForm', body); if (!f) return;
+  f.onsubmit = async e => {
+    e.preventDefault();
+    const x = formData(f), raw = parseNum(x.amount || $('[name=amount]', f).placeholder);
+    if (!(raw > 0)) { toast('공급가액을 입력해 주세요.', true); return; }
+    const amount = x.minus ? -raw : raw;
+    try { await run(sb.from('tax_invoices').insert({ project_id: pid, issued_on: x.issued_on, amount, memo: nz((x.memo || '').trim()) }), '세금계산서 발행을 기록했습니다.'); } catch { return; }
+    refresh();
+  };
+  $$('[data-delinv]', body).forEach(b => b.onclick = async () => {
+    if (!confirm('이 세금계산서 기록을 삭제할까요?')) return;
+    try { await run(sb.from('tax_invoices').delete().eq('id', b.dataset.delinv), '삭제했습니다.'); } catch { return; }
+    refresh();
+  });
 }
 
 /* ---------- 프로젝트 상세: 직접 경비 칩 ---------- */
