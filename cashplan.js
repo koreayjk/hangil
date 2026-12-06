@@ -53,7 +53,7 @@ function recurringOut(from, to, vatOn) {
   }
   const paidThis = new Set(S.exps.filter(e => e.spent_on.startsWith(thisMo)).map(e => e.account_id)), out = [];
   for (const G of Object.values(g)) {
-    if (G.ms.size < 2) continue;
+    if (G.ms.size < 2 || (typeof recurAccts === 'function' && recurAccts().has(G.id))) continue;   // 🔁 반복 경비 틀이 있는 과목은 틀로 계산
     const amt = Math.round(G.total / G.ms.size * (vatOn && acctVat(G.id) ? 1.1 : 1)), day = median(G.days);
     for (let k = 0; k < 24; k++) {
       const ym = addMonths(`${thisMo}-01`, k).slice(0, 7), e = monthEnd(+ym.slice(0, 4), +ym.slice(5, 7)), d = `${ym}-${pad2(Math.min(day, +e.slice(8)))}`;
@@ -92,7 +92,7 @@ function cashItems() {
     if (it.date < t) { it.over = daysBetween(it.date, t); it.date = t; }   // 밀린 지급은 이번 주에 나간다고 봄
     if (it.date <= to) items.push(it);
   }
-  items.push(...recurringOut(t, to, O.vat), ...planItems(t, to));
+  items.push(...recurringOut(t, to, O.vat), ...planItems(t, to), ...(typeof extraCashItems === 'function' ? extraCashItems(t, to, O.vat) : []));
   items.sort((a, b) => a.date.localeCompare(b.date) || (a.dir === 'in' ? -1 : 1) - (b.dir === 'in' ? -1 : 1));
   return { items, noDate, over, from: t, to };
 }

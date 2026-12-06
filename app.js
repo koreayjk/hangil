@@ -14,7 +14,7 @@ const WORK_TYPES = ['SNS 운영', '광고 집행', '콘텐츠 제작', '영상 �
 const ROLE_LABEL = { owner: '대표', finance: '재무', staff: '직원' };
 const STATUS_LABEL = { pending: '승인 대기', approved: '승인', rejected: '거절' };
 const VIEWS = {
-  list: '📋 리스트', board: '🗂 작업진행', analysis: '📈 분석', money: '💰 매출·정산', cash: '📅 자금 계획', acc: '📒 회계', fa: '📊 재무분석',
+  list: '📋 리스트', board: '🗂 작업진행', analysis: '📈 분석', money: '💰 매출·정산', cash: '📅 자금 계획', contracts: '📑 계약', claims: '🧾 경비 청구', acc: '📒 회계', budget: '🎯 예산 대비 실적', fa: '📊 재무분석', assets: '🏗 고정자산',
   clients: '🏢 고객사', vendors: '🤝 외주업체', bank: '🏦 거래내역 올리기', import: '📥 엑셀 올리기', members: '👥 직원', trash: '🗑 휴지통', settings: '⚙ 설정'
 };
 
@@ -28,7 +28,7 @@ let sb = null;
 const S = {
   user: null, member: null,
   members: [], clients: [], vendors: [], projects: [], trash: [], outs: [], refs: [],
-  fin: {}, ofin: {}, money: {}, pays: [], omoney: {}, opays: [], vacc: {}, accts: [], exps: [], bals: [], invs: [], lines: [], plans: [],
+  fin: {}, ofin: {}, money: {}, pays: [], omoney: {}, opays: [], vacc: {}, accts: [], exps: [], bals: [], invs: [], lines: [], plans: [], budgets: [], recurs: [], assets: [], contracts: [], claims: [],
   view: 'list',
   f: { q: '', client: '', manager: '', status: 'open', from: '', to: '' },
   cur: 'KRW', year: String(new Date().getFullYear()), period: 'year',
@@ -150,7 +150,7 @@ async function loadAll() {
   S.trash = projects.filter(p => p.deleted_at);
   const meRow = members.find(x => x.id === S.user.id); if (meRow) S.member = meRow;
   if (isFin()) {
-    const [fin, ofin, money, pays, omoney, opays, vacc, accts, exps, bals, invs, lines, plans] = await Promise.all([
+    const [fin, ofin, money, pays, omoney, opays, vacc, accts, exps, bals, invs, lines, plans, ...R10] = await Promise.all([
       fetchAll('project_finance', [['project_id', true]]),
       fetchAll('outsourcing_finance', [['outsourcing_id', true]]),
       fetchAll('project_money', [['project_id', true]]),
@@ -167,11 +167,20 @@ async function loadAll() {
       fetchAll('tax_invoices', [['issued_on', true], ['id', true]]).then(r => { S.invOff = false; return r; }, () => { S.invOff = true; return []; }),
       // 🏦 거래내역 · 📅 자금 계획 표(09_auto_records.sql)가 아직 없으면 그 화면만 안내
       fetchAll('import_lines', [['id', true]]).then(r => { S.lineOff = false; return r; }, () => { S.lineOff = true; return []; }),
-      fetchAll('cash_plans', [['due_on', true], ['id', true]]).catch(() => [])
+      fetchAll('cash_plans', [['due_on', true], ['id', true]]).catch(() => []),
+      // 🎯 예산 · 🔁 반복 경비 · 🏗 고정자산 · 📑 계약 · 🧾 경비 청구 표(10_planning.sql)가 아직 없으면 그 화면만 안내
+      fetchAll('contracts', [['start_on', true], ['id', true]]).then(r => { S.planOff = false; return r; }, () => { S.planOff = true; return []; }),
+      fetchAll('budgets', [['year', true], ['month', true], ['id', true]]).catch(() => []),
+      fetchAll('recurring_expenses', [['id', true]]).catch(() => []),
+      fetchAll('fixed_assets', [['acquired_on', true], ['id', true]]).catch(() => []),
+      fetchAll('expense_claims', [['spent_on', false], ['id', false]]).catch(() => [])
     ]);
-    Object.assign(S, { fin: by(fin, 'project_id'), ofin: by(ofin, 'outsourcing_id'), money: by(money, 'project_id'), pays, omoney: by(omoney, 'outsourcing_id'), opays, vacc: by(vacc, 'vendor_id'), accts, exps, bals, invs, lines, plans });
+    Object.assign(S, { fin: by(fin, 'project_id'), ofin: by(ofin, 'outsourcing_id'), money: by(money, 'project_id'), pays, omoney: by(omoney, 'outsourcing_id'), opays, vacc: by(vacc, 'vendor_id'), accts, exps, bals, invs, lines, plans,
+      contracts: R10[0], budgets: R10[1], recurs: R10[2], assets: R10[3], claims: R10[4] });
   } else {
-    Object.assign(S, { fin: {}, ofin: {}, money: {}, pays: [], omoney: {}, opays: [], vacc: {}, accts: [], exps: [], bals: [], invs: [], lines: [], plans: [] });
+    // 직원: 본인 경비 청구만 (DB 권한으로 본인 것만 옴)
+    const claims = await fetchAll('expense_claims', [['spent_on', false], ['id', false]]).then(r => { S.planOff = false; return r; }, () => { S.planOff = true; return []; });
+    Object.assign(S, { fin: {}, ofin: {}, money: {}, pays: [], omoney: {}, opays: [], vacc: {}, accts: [], exps: [], bals: [], invs: [], lines: [], plans: [], budgets: [], recurs: [], assets: [], contracts: [], claims });
   }
   const curs = currencies();
   if (!curs.includes(S.cur)) S.cur = curs[0] || 'KRW';
@@ -272,9 +281,13 @@ function renderChrome() {
   $('#pendingCnt').hidden = !(isOwner() && pend); $('#pendingCnt').textContent = pend;
   const od = overdueRecv().length;   // ⚠ 입금 예정일 지난 미수금 (cashplan.js)
   $('#overdueCnt').hidden = !od; $('#overdueCnt').textContent = od;
+  const cc = claimCounts();   // 🧾 대표·재무: 결재 대기 · 직원: 반려된 내 청구 (work.js)
+  $('#claimCnt').hidden = !cc; $('#claimCnt').textContent = cc;
+  const ct = isFin() && !S.planOff ? ctAlerts().length : 0;   // 📑 끝나 가는 계약 · 프로젝트 안 만든 달
+  $('#ctrCnt').hidden = !ct; $('#ctrCnt').textContent = ct;
 }
 function go(view, replace) {
-  if ((['money', 'cash', 'bank', 'import', 'acc', 'fa'].includes(view) && !isFin()) || (['members', 'trash', 'settings'].includes(view) && !isOwner())) view = 'list';
+  if ((['money', 'cash', 'bank', 'import', 'acc', 'fa', 'budget', 'assets', 'contracts'].includes(view) && !isFin()) || (['members', 'trash', 'settings'].includes(view) && !isOwner())) view = 'list';
   S.view = view;
   if (replace) history.replaceState(null, '', '#' + view); else history.pushState(null, '', '#' + view);
   renderChrome(); render();
@@ -283,7 +296,7 @@ function render() {
   $$('#nav [data-view]').forEach(b => b.classList.toggle('on', b.dataset.view === S.view));
   $('#viewTitle').textContent = VIEWS[S.view];
   const v = $('#view');
-  ({ list: renderList, board: renderBoard, analysis: renderAnalysis, money: renderMoney, clients: renderClients, vendors: renderVendors, members: renderMembers, trash: renderTrash, import: v => renderImport(v), settings: v => renderSettings(v), acc: v => renderAcc(v), fa: v => renderFa(v), cash: v => renderCash(v), bank: v => renderBank(v) })[S.view](v);
+  ({ list: renderList, board: renderBoard, analysis: renderAnalysis, money: renderMoney, clients: renderClients, vendors: renderVendors, members: renderMembers, trash: renderTrash, import: v => renderImport(v), settings: v => renderSettings(v), acc: v => renderAcc(v), fa: v => renderFa(v), cash: v => renderCash(v), bank: v => renderBank(v), budget: v => renderBudget(v), assets: v => renderAssets(v), contracts: v => renderContracts(v), claims: v => renderClaims(v) })[S.view](v);
   if (S.view === 'list' || S.view === 'money') addOverdueBanner(v);
 }
 

@@ -655,7 +655,8 @@ async function bkSave(v) {
   BK.last = data; BK.filter = 'todo';
   toast(`${data.saved}건을 기록했습니다.`);
   try { await loadAll(); } catch (e) { toast(errMsg(e), true); }
-  renderChrome(); bkPlan(); renderBank(v); window.scrollTo({ top: 0 });
+  renderChrome(); if (S.view !== 'bank') return;   // 불러오는 사이 다른 메뉴로 갔으면 그 화면을 덮어쓰지 않음
+  bkPlan(); renderBank(v); window.scrollTo({ top: 0 });
 }
 async function bkUndo(id, v) {
   const l = S.lines.find(x => x.id === id); if (!l) return;
@@ -671,5 +672,5 @@ async function bkUndo(id, v) {
   BK.histOpen = true;
   for (const R of BK.rows) if (R.fp === l.fp) { R.touched = false; R.pick = null; }
   try { await loadAll(); } catch (e) { toast(errMsg(e), true); }
-  renderChrome(); bkPlan(); renderBank(v);
+  renderChrome(); if (S.view === 'bank') { bkPlan(); renderBank(v); }
 }

@@ -90,10 +90,13 @@ function bsOf(b, basis = faBasis()) {
   const R = b.ar == null ? autoRecv(b.as_of, basis) : { ar: v('ar'), adv: 0 }, Q = b.ap == null ? autoPay(b.as_of, basis) : { ap: v('ap'), pre: 0 };
   const ar = R.ar, adv = R.adv, ap = Q.ap, pre = Q.pre;
   const cash = v('cash'), quick = cash + v('st_invest') + ar + pre + v('other_quick'), inv = v('inventory'), ca = quick + inv;
-  const invest = v('invest'), tangible = v('tangible'), nca = invest + tangible + v('intangible') + v('other_noncur');
+  // 유형 · 무형자산 칸을 비워 두면(0) 🏗 고정자산 대장의 장부가 (plan.js)
+  const regAuto = k => !(Number(b[k]) > 0) && typeof hasAssets === 'function' && hasAssets(k);
+  const tgAuto = regAuto('tangible'), igAuto = regAuto('intangible');
+  const invest = v('invest'), tangible = tgAuto ? assetBook('tangible', b.as_of) : v('tangible'), intangible = igAuto ? assetBook('intangible', b.as_of) : v('intangible'), nca = invest + tangible + intangible + v('other_noncur');
   const cl = ap + adv + v('st_borrow') + v('other_cur_liab'), ncl = v('lt_borrow') + v('bonds') + v('other_noncur_liab');
   const assets = ca + nca, liab = cl + ncl, equity = assets - liab, capital = v('capital');
-  return { as_of: b.as_of, b, ar, ap, adv, pre, arAuto: b.ar == null, apAuto: b.ap == null, cash, quick, inv, ca, invest, tangible, nca, cl, ncl,
+  return { as_of: b.as_of, b, ar, ap, adv, pre, arAuto: b.ar == null, apAuto: b.ap == null, tgAuto, igAuto, intangible, cash, quick, inv, ca, invest, tangible, nca, cl, ncl,
     assets, liab, equity, capital, retained: equity - capital, debt: v('st_borrow') + v('lt_borrow') + v('bonds'),
     employees: b.employees != null ? Number(b.employees) : approvedMembers().length, shares: b.shares != null ? Number(b.shares) : null, dividends: v('dividends') };
 }
@@ -526,7 +529,7 @@ function bsStatement(A) {
       <div><span class="dim">부채 · 자본</span>${bar([['유동부채', E.cl, 'c3'], ['비유동부채', E.ncl, 'c4'], ['자본', Math.max(E.equity, 0), 'c5']], tot)}</div></div>
     <div class="tblwrap"><table class="fa-bs"><thead><tr><th>과목</th><th class="r">기말</th><th class="r">기초</th><th class="r">증감</th><th class="r">구성비</th></tr></thead><tbody>
       ${row('<b>유동자산</b>', 'ca', 'grp')}${row('　당좌자산', 'quick')}${row('　　현금및현금성자산', 'cash')}${row('　　매출채권', 'ar', '', E.arAuto ? '자동' : '')}${E.pre ? row('　　선급금 (외주 먼저 지급)', 'pre', '', '자동') : ''}${row('　재고자산', 'inv')}
-      ${row('<b>비유동자산</b>', 'nca', 'grp')}${row('　투자자산', 'invest')}${row('　유형자산', 'tangible')}
+      ${row('<b>비유동자산</b>', 'nca', 'grp')}${row('　투자자산', 'invest')}${row('　유형자산', 'tangible', '', E.tgAuto ? '자동 · 고정자산' : '')}${E.intangible ? row('　무형자산', 'intangible', '', E.igAuto ? '자동 · 고정자산' : '') : ''}
       ${row('<b>자산 총계</b>', 'assets', 'tot')}
       ${row('<b>유동부채</b>', 'cl', 'grp')}${row('　매입채무', 'ap', '', E.apAuto ? '자동' : '')}${E.adv ? row('　선수금 (먼저 받은 돈)', 'adv', '', '자동') : ''}${row('<b>비유동부채</b>', 'ncl', 'grp')}${row('　총차입금', 'debt', '', '단기+장기+사채')}
       ${row('<b>부채 총계</b>', 'liab', 'tot')}
@@ -572,12 +575,12 @@ function defaultAsOf() {
 }
 function balPanel() {
   const F = S.fa, list = balsSorted().reverse(), E = F.edit && F.edit !== 'new' ? (S.bals || []).find(b => b.id === F.edit) : null, open = !!F.edit;
-  const val = k => E && E[k] != null ? Number(E[k]).toLocaleString('ko-KR') : '';
+  const val = k => E && E[k] != null && !(['tangible', 'intangible'].includes(k) && !(Number(E[k]) > 0)) ? Number(E[k]).toLocaleString('ko-KR') : '';
   const asOf = E ? E.as_of : defaultAsOf();
   const form = !open ? '' : `<form id="balForm" class="bal-form" autocomplete="off">
     <label class="fld"><span>기준일 *</span><input type="date" name="as_of" value="${esc(asOf)}" required></label>
     ${BS_GROUPS.map(([gk, gl]) => `<fieldset><legend>${gl}</legend>${BS_FIELDS.filter(f => f[2] === gk).map(([k, l, , h]) => `<label class="fld"><span>${l}${h ? ` <span class="dim">${h}</span>` : ''}</span>
-      <input name="${k}" data-money inputmode="decimal" value="${val(k)}" placeholder="${AUTO_KEYS.includes(k) ? '자동 ' + won(k === 'ar' ? autoAR(asOf) : autoAP(asOf)) : '0'}"></label>`).join('')}</fieldset>`).join('')}
+      <input name="${k}" data-money inputmode="decimal" value="${val(k)}" placeholder="${AUTO_KEYS.includes(k) ? '자동 ' + won(k === 'ar' ? autoAR(asOf) : autoAP(asOf)) : ['tangible', 'intangible'].includes(k) && typeof hasAssets === 'function' && hasAssets(k) ? '자동 ' + won(assetBook(k, asOf)) + ' (고정자산)' : '0'}"></label>`).join('')}</fieldset>`).join('')}
     <fieldset><legend>분석용</legend>
       <label class="fld"><span>종업원 수 <span class="dim">비우면 승인된 직원 ${approvedMembers().length}명</span></span><input name="employees" inputmode="numeric" value="${E && E.employees != null ? E.employees : ''}" placeholder="${approvedMembers().length}"></label>
       <label class="fld"><span>발행주식수 <span class="dim">주당순이익용 (선택)</span></span><input name="shares" data-money inputmode="numeric" value="${val('shares')}"></label>

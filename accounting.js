@@ -158,8 +158,9 @@ function renderAcc(v) {
       ${pt.map(r => `<tr><td>${esc(r.name)}</td><td class="r num">${r.n}</td><td class="r num">${r.out ? fmtMoney(r.out) : '<span class="dim">—</span>'}</td><td class="r num">${r.exp ? fmtMoney(r.exp) : '<span class="dim">—</span>'}</td><td class="r num"><b>${fmtMoney(r.total)}</b></td></tr>`).join('')}
     </tbody></table></div>` : '<div class="empty">이 기간의 지출이 없습니다.</div>'}</div>`;
 
-  v.innerHTML = head + cards + `<div class="stack">${expensePanel(d, label)}${pl}${matrix}${clients}${parties}</div>`;
+  v.innerHTML = head + cards + `<div class="stack">${expensePanel(d, label)}${typeof recurPanel === 'function' ? recurPanel() : ''}${pl}${matrix}${clients}${parties}</div>`;
   bindAcc(v);
+  if (typeof bindRecur === 'function') bindRecur(v, () => renderAcc(v));
 }
 
 // 경비 입력 + 이 기간 경비 목록

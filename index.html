@@ -64,8 +64,12 @@
         <button data-view="analysis">📈 분석</button>
         <button data-view="money" data-fin>💰 매출·정산</button>
         <button data-view="cash" data-fin>📅 자금 계획 <span class="cnt" id="overdueCnt" hidden title="입금 예정일이 지난 미수금"></span></button>
+        <button data-view="contracts" data-fin>📑 계약 <span class="cnt" id="ctrCnt" hidden title="끝나 가는 계약 · 프로젝트를 만들지 않은 달"></span></button>
+        <button data-view="claims">🧾 경비 청구 <span class="cnt" id="claimCnt" hidden title="결재할 청구 (직원: 반려된 내 청구)"></span></button>
         <button data-view="acc" data-fin>📒 회계</button>
+        <button data-view="budget" data-fin>🎯 예산 대비 실적</button>
         <button data-view="fa" data-fin>📊 재무분석</button>
+        <button data-view="assets" data-fin>🏗 고정자산</button>
       </div>
       <div class="nav-grp" style="--dot:var(--line2)">
         <div class="nav-sec">관리</div>
@@ -112,5 +116,7 @@
 <script src="analysis.js"></script>
 <script src="autobook.js"></script>
 <script src="cashplan.js"></script>
+<script src="plan.js"></script>
+<script src="work.js"></script>
 </body>
 </html>

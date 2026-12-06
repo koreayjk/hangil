@@ -16,6 +16,7 @@ begin;
 \i supabase/07_financials.sql
 \i supabase/08_tax_invoices.sql
 \i supabase/09_auto_records.sql
+\i supabase/10_planning.sql
 
 -- 테스트 도우미 ------------------------------------------------
 create schema tst;
@@ -45,7 +46,8 @@ grant execute on all functions in schema tst to anon, authenticated;
 -- (로그인 계정 auth.users 는 건드리지 않음)
 truncate public.members, public.clients, public.vendors, public.vendor_accounts, public.projects,
   public.outsourcings, public.project_money, public.project_payments,
-  public.outsourcing_money, public.outsourcing_payments, public.project_refs, public.audit_log, public.expenses, public.fin_balances, public.tax_invoices, public.import_lines, public.cash_plans;
+  public.outsourcing_money, public.outsourcing_payments, public.project_refs, public.audit_log, public.expenses, public.fin_balances, public.tax_invoices, public.import_lines, public.cash_plans,
+  public.budgets, public.recurring_expenses, public.fixed_assets, public.contracts, public.expense_claims;
 
 -- 사용자 준비 ---------------------------------------------------
 update public.app_config set owner_email = 'Boss@hangil.test' where id;
@@ -560,6 +562,141 @@ select set_config('request.jwt.claims', '', true);
 select tst.ok('비로그인: 거래내역 · 자금 계획 · 기록 함수 차단', tst.fails('select * from public.import_lines')
   and tst.fails('select * from public.cash_plans')
   and tst.fails($q$select public.apply_import_lines('[]')$q$));
+reset role;
+
+-- ============ 🎯 예산 · 🔁 반복 경비 · 🏗 고정자산 · 📑 계약 · 🧾 경비 청구 =============
+set local role authenticated;
+select tst.as_user('fin@hangil.test');
+select tst.ok('재무: 한 해 예산 저장 (0원 줄은 빼고)',
+  public.set_budget(2025, jsonb_build_array(jsonb_build_object('month',1,'line','rev','amount',10000000),
+    jsonb_build_object('month',1,'line','acct:' || (select id from public.account_codes where name = '임차료'),'amount',1000000),
+    jsonb_build_object('month',2,'line','out','amount',0))) = 2);
+select tst.ok('예산 다시 저장', public.set_budget(2025, '[{"month":3,"line":"rev","amount":5}]') = 1);
+select tst.ok('다시 저장하면 그 해만 통째로 바뀜', (select count(*) = 1 and bool_and(month = 3) from public.budgets where year = 2025));
+select tst.ok('예산: 잘못된 항목 · 마이너스 차단', tst.fails($q$select public.set_budget(2025, '[{"month":1,"line":"xx","amount":1}]')$q$)
+  and tst.fails($q$select public.set_budget(2025, '[{"month":13,"line":"rev","amount":1}]')$q$)
+  and (select count(*) = 1 from public.budgets where year = 2025));
+insert into public.recurring_expenses(account_id, amount, payee, day, start_on) values ((select id from public.account_codes where name = '임차료'), 1000000, '건물주', 31, '2025-01-01');
+select tst.ok('재무: 반복 경비 → 그 달 경비 기록 (틀 · 달 연결)',
+  tst.affected($q$insert into public.expenses(spent_on, account_id, amount, payee, recur_id, period)
+    select '2025-01-31', account_id, amount, payee, id, '2025-01' from public.recurring_expenses where payee = '건물주'$q$) = 1);
+select tst.ok('같은 틀 · 같은 달은 한 번만', tst.fails($q$insert into public.expenses(spent_on, account_id, amount, recur_id, period)
+    select '2025-01-30', account_id, amount, id, '2025-01' from public.recurring_expenses where payee = '건물주'$q$));
+select tst.ok('반복 연결에 달(YYYY-MM)이 꼭 있어야 함', tst.fails($q$insert into public.expenses(spent_on, account_id, amount, recur_id)
+    select '2025-02-28', account_id, amount, id from public.recurring_expenses where payee = '건물주'$q$));
+select tst.ok('재무: 반복 틀 삭제', tst.affected($q$delete from public.recurring_expenses where payee = '건물주'$q$) = 1);
+select tst.ok('반복 틀을 지워도 이미 기록한 경비는 남음', (select recur_id is null and period = '2025-01' from public.expenses where payee = '건물주' and spent_on = '2025-01-31'));
+insert into public.fixed_assets(name, acquired_on, cost, life_years) values ('노트북', '2025-01-10', 2400000, 4);
+select tst.ok('재무: 고정자산 → 감가상각 기록',
+  tst.affected($q$insert into public.expenses(spent_on, account_id, amount, asset_id, period)
+    select '2025-01-31', (select id from public.account_codes where name = '감가상각비'), 50000, id, '2025-01' from public.fixed_assets where name = '노트북'$q$) = 1);
+select tst.ok('같은 자산 · 같은 달 감가상각은 한 번만', tst.fails($q$insert into public.expenses(spent_on, account_id, amount, asset_id, period)
+    select '2025-01-31', (select id from public.account_codes where name = '감가상각비'), 50000, id, '2025-01' from public.fixed_assets where name = '노트북'$q$));
+select tst.ok('고정자산: 잔존가액 ≥ 취득가 · 처분일 < 취득일 차단',
+  tst.fails($q$insert into public.fixed_assets(name, acquired_on, cost, salvage) values ('x', '2025-01-01', 100, 100)$q$)
+  and tst.fails($q$insert into public.fixed_assets(name, acquired_on, cost, disposed_on) values ('x', '2025-01-01', 100, '2024-12-31')$q$));
+select tst.ok('재무: 고정자산 삭제', tst.affected($q$delete from public.fixed_assets where name = '노트북'$q$) = 1);
+select tst.ok('자산을 지우면 그 감가상각 기록도 지워짐', not exists(select 1 from public.expenses where amount = 50000));
+insert into public.clients(name) values ('정기고객');
+insert into public.contracts(client_id, title, kind, start_on, end_on, amount, pay_day)
+  values ((select id from public.clients where name = '정기고객'), 'SNS 월 운영', 'monthly', '2025-01-01', '2025-12-31', 2000000, 10);
+select tst.ok('재무: 월 정기 계약 → 그 달 프로젝트 · 수주액 · 입금 예정일 한 번에',
+  public.make_contract_projects(jsonb_build_array(jsonb_build_object('contract_id',(select id from public.contracts where title = 'SNS 월 운영'),
+    'ym','2025-01','ordered_on','2025-01-01','due_date','2025-01-31','pay_due','2025-01-10'))) = 1);
+select tst.ok('만든 프로젝트: 제목 · 진행 · 수주액 · 입금 예정일', (select m.amount = 2000000 and m.pay_due = '2025-01-10' and p.title = 'SNS 월 운영 2025.01' and p.status = '진행'
+         from public.projects p join public.project_money m on m.project_id = p.id where p.contract_ym = '2025-01'));
+select tst.ok('같은 계약 · 같은 달은 다시 만들지 않음',
+  public.make_contract_projects(jsonb_build_array(jsonb_build_object('contract_id',(select id from public.contracts where title = 'SNS 월 운영'),
+    'ym','2025-01','ordered_on','2025-01-01'))) = 0);
+select tst.ok('계약: 끝이 시작보다 앞 · 빈 제목 차단',
+  tst.fails($q$insert into public.contracts(title, start_on, end_on) values ('x', '2025-02-01', '2025-01-01')$q$)
+  and tst.fails($q$insert into public.contracts(title, start_on) values (' ', '2025-02-01')$q$));
+select tst.ok('재무: 계약서 파일 올리기', tst.affected($q$insert into storage.objects(bucket_id, name) values ('contract-files', '1/계약서.pdf')$q$) = 1);
+reset role;
+
+-- 직원: 경비 청구
+set local role authenticated;
+select tst.as_user('staff@hangil.test');
+select tst.ok('직원: 예산 · 반복 경비 · 고정자산 · 계약 안 보임',
+  tst.cnt('select * from public.budgets') = 0 and tst.cnt('select * from public.recurring_expenses') = 0
+  and tst.cnt('select * from public.fixed_assets') = 0 and tst.cnt('select * from public.contracts') = 0);
+select tst.ok('직원: 예산 저장 · 계약 프로젝트 만들기 · 계약 추가 차단',
+  tst.fails($q$select public.set_budget(2025, '[]')$q$)
+  and tst.fails($q$select public.make_contract_projects('[]')$q$)
+  and tst.fails($q$insert into public.contracts(title, start_on) values ('x', '2025-01-01')$q$));
+select tst.ok('직원: 계약 연결 칸은 못 바꿈 (프로젝트는 고칠 수 있어도)',
+  tst.affected($q$update public.projects set contract_id = null, contract_ym = null, memo = '직원 메모' where contract_ym = '2025-01'$q$) = 1);
+select tst.ok('  → 계약 연결은 그대로 · 메모만 바뀜', (select contract_id is not null and contract_ym = '2025-01' and memo = '직원 메모' from public.projects where title = 'SNS 월 운영 2025.01'));
+select tst.ok('직원: 계약서 파일 못 봄 · 못 올림', tst.cnt($q$select * from storage.objects where bucket_id = 'contract-files'$q$) = 0
+  and tst.fails($q$insert into storage.objects(bucket_id, name) values ('contract-files', '1/x.pdf')$q$));
+select tst.ok('직원: 경비 청구 (결재 칸을 넣어도 대기로)',
+  tst.affected($q$insert into public.expense_claims(spent_on, amount, payee, purpose, status, reimbursed_on)
+    values ('2025-03-02', 33000, '택시', '고객 미팅 이동', '대기', null)$q$) = 1);
+select tst.ok('  → 대기 · 청구자 = 본인', (select status = '대기' and claimant = auth.uid() from public.expense_claims where payee = '택시'));
+select tst.ok('직원: 스스로 승인 차단 (상태를 바꿔도 대기 그대로)',
+  tst.affected($q$update public.expense_claims set status = '승인' where payee = '택시'$q$) = 1);
+select tst.ok('  → 여전히 대기 · 결재자 없음', (select status = '대기' and reviewer is null from public.expense_claims where payee = '택시'));
+select tst.ok('직원: 다른 사람 이름으로 청구해도 본인 것으로',
+  tst.affected($q$insert into public.expense_claims(claimant, spent_on, amount, payee, purpose)
+    values ((select id from public.members where email = 'boss@hangil.test'), '2025-03-03', 5000, '문구점', '비품')$q$) = 1);
+select tst.ok('  → 청구자 = 본인', (select claimant = auth.uid() from public.expense_claims where payee = '문구점'));
+select tst.ok('직원: 승인 함수 차단', tst.fails($q$select public.approve_expense_claim((select id from public.expense_claims where payee = '택시'),
+    (select id from public.account_codes limit 1), 30000)$q$));
+select tst.ok('직원: 내 영수증 폴더에 올리기', tst.affected($q$insert into storage.objects(bucket_id, name) values ('receipts', auth.uid()::text || '/1/영수증.jpg')$q$) = 1);
+select tst.ok('직원: 남의 폴더에 올리기 차단', tst.fails($q$insert into storage.objects(bucket_id, name)
+    values ('receipts', (select id::text from public.members where email = 'boss@hangil.test') || '/x.jpg')$q$));
+reset role;
+
+set local role authenticated;
+select tst.as_user('pending@hangil.test');
+select tst.ok('대기: 경비 청구 차단 · 0건', tst.fails($q$insert into public.expense_claims(spent_on, amount, payee, purpose) values ('2025-03-02', 1, 'x', 'x')$q$)
+  and tst.cnt('select * from public.expense_claims') = 0);
+reset role;
+
+set local role authenticated;
+select tst.as_user('fin@hangil.test');
+select tst.ok('재무: 모든 청구 · 영수증 보기', tst.cnt('select * from public.expense_claims') = 2
+  and tst.cnt($q$select * from storage.objects where bucket_id = 'receipts'$q$) = 1);
+insert into public.expense_claims(spent_on, amount, payee, purpose) values ('2025-03-04', 11000, '재무카페', '회의');
+select tst.ok('재무: 승인 → 경비 기록 (공급가 · 계정과목 · 청구자 메모) 한 번에',
+  public.approve_expense_claim((select id from public.expense_claims where payee = '택시'), (select id from public.account_codes where name = '교통비'), 30000) > 0);
+select tst.ok('승인 결과: 상태 · 결재자 · 경비 금액 · 방법 · 청구자 메모', (select c.status = '승인' and c.reviewer = auth.uid() and e.amount = 30000 and e.method = '개인 지출(환급)' and e.memo = '고객 미팅 이동 · 청구: ' || (select coalesce(name, email) from public.members where email = 'staff@hangil.test')
+         from public.expense_claims c join public.expenses e on e.id = c.expense_id where c.payee = '택시'));
+select tst.ok('이미 승인한 청구는 다시 승인 못 함', tst.fails($q$select public.approve_expense_claim((select id from public.expense_claims where payee = '택시'),
+    (select id from public.account_codes where name = '교통비'), 30000)$q$));
+select tst.ok('재무: 반려는 사유가 있어야 함', tst.fails($q$update public.expense_claims set status = '반려' where payee = '문구점'$q$)
+  and tst.affected($q$update public.expense_claims set status = '반려', reject_reason = '영수증 없음' where payee = '문구점'$q$) = 1);
+select tst.ok('재무: 환급 처리 (개인 돈 · 승인된 것만)', tst.affected($q$update public.expense_claims set reimbursed_on = '2025-03-10' where payee = '택시'$q$) = 1
+  and tst.fails($q$update public.expense_claims set reimbursed_on = '2025-03-10' where payee = '문구점'$q$));
+reset role;
+
+set local role authenticated;
+select tst.as_user('staff@hangil.test');
+select tst.ok('직원: 내 청구만 보임 (재무 것은 안 보임)', tst.cnt('select * from public.expense_claims') = 2);
+select tst.ok('직원: 승인된 청구는 못 고치고 못 지움', tst.affected($q$update public.expense_claims set amount = 1 where payee = '택시'$q$) = 0
+  and tst.affected($q$delete from public.expense_claims where payee = '택시'$q$) = 0);
+select tst.ok('직원: 반려된 것 고치면 다시 결재 대기', tst.affected($q$update public.expense_claims set purpose = '비품 (영수증 첨부)', receipt_path = 'x' where payee = '문구점'$q$) = 1);
+select tst.ok('  → 대기로 돌아감 · 반려 사유 지워짐', (select status = '대기' and reject_reason is null from public.expense_claims where payee = '문구점'));
+select tst.ok('직원: 대기 중인 내 청구 삭제', tst.affected($q$delete from public.expense_claims where payee = '문구점'$q$) = 1);
+select tst.ok('직원: 경비 장부는 여전히 못 봄', tst.cnt('select * from public.expenses') = 0);
+reset role;
+
+set local role authenticated;
+select tst.as_user('boss@hangil.test');
+select tst.ok('대표: 이력에 계약 · 청구 기록 (금액 이력)', (select count(*) >= 1 and bool_and(money) from public.audit_log where tbl = 'contracts')
+  and (select count(*) >= 2 from public.audit_log where tbl = 'expense_claims'));
+select tst.ok('대표: 계약 삭제', tst.affected($q$delete from public.contracts where title = 'SNS 월 운영'$q$) = 1);
+select tst.ok('계약을 지워도 프로젝트는 남고 연결만 풀림', (select contract_id is null from public.projects where title = 'SNS 월 운영 2025.01'));
+reset role;
+
+set local role anon;
+select set_config('request.jwt.claims', '', true);
+select tst.ok('비로그인: 예산 · 반복 경비 · 고정자산 · 계약 · 청구 · 함수 차단',
+  tst.fails('select * from public.budgets') and tst.fails('select * from public.recurring_expenses') and tst.fails('select * from public.fixed_assets')
+  and tst.fails('select * from public.contracts') and tst.fails('select * from public.expense_claims')
+  and tst.fails($q$select public.set_budget(2025, '[]')$q$) and tst.fails($q$select public.make_contract_projects('[]')$q$)
+  and tst.fails($q$select public.approve_expense_claim(1, 1, 1)$q$));
+select tst.ok('비로그인: 영수증 · 계약서 파일 0개', tst.cnt($q$select * from storage.objects where bucket_id in ('receipts','contract-files')$q$) = 0);
 reset role;
 
 \echo '=== 모든 권한 테스트 통과 — ROLLBACK (DB 변경 없음) ==='
