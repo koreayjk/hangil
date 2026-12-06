@@ -523,15 +523,15 @@ function monthChart(rows, cur) {
   let g = '';
   for (let i = 0; i <= 4; i++) {
     const val = min + span * i / 4, yy = y(val);
-    g += `<line x1="${pl}" x2="${W - 10}" y1="${yy}" y2="${yy}" stroke="rgba(255,255,255,.07)"/><text x="${pl - 6}" y="${yy + 4}" text-anchor="end" font-size="10" fill="rgba(245,243,239,.5)">${cur ? fmtShort(val, cur) : Math.round(val)}</text>`;
+    g += `<line x1="${pl}" x2="${W - 10}" y1="${yy}" y2="${yy}" stroke="rgba(20,20,30,.08)"/><text x="${pl - 6}" y="${yy + 4}" text-anchor="end" font-size="10" fill="rgba(29,29,31,.5)">${cur ? fmtShort(val, cur) : Math.round(val)}</text>`;
   }
   rows.forEach((r, i) => {
     const cx = pl + bw * i + bw / 2, z = y(0);
     const bar = (val, x, color, label) => { const yy = y(Math.max(val, 0)), h = Math.abs(y(val) - z); return `<rect x="${x}" y="${val >= 0 ? yy : z}" width="${w}" height="${Math.max(h, val ? 1 : 0)}" rx="3" fill="${color}"><title>${r.mo} ${label} ${cur ? fmtMoney(val, cur) : val + '건'}</title></rect>`; };
-    g += two ? bar(r.amount, cx - w - 1, '#f5b14c', '수주액') + bar(r.margin, cx + 1, r.margin < 0 ? '#ff7a8a' : '#56d39b', '마진') : bar(r.amount, cx - w / 2, '#f5b14c', '수주');
-    g += `<text x="${cx}" y="${H - 8}" text-anchor="middle" font-size="10.5" fill="rgba(245,243,239,.6)">${r.mo.slice(2).replace('-', '.')}</text>`;
+    g += two ? bar(r.amount, cx - w - 1, '#f5a83a', '수주액') + bar(r.margin, cx + 1, r.margin < 0 ? '#d9334a' : '#1f9d63', '마진') : bar(r.amount, cx - w / 2, '#f5a83a', '수주');
+    g += `<text x="${cx}" y="${H - 8}" text-anchor="middle" font-size="10.5" fill="rgba(29,29,31,.6)">${r.mo.slice(2).replace('-', '.')}</text>`;
   });
-  return `${two ? '<div class="legend"><span><i style="background:#f5b14c"></i>수주액</span><span><i style="background:#56d39b"></i>마진</span></div>' : ''}
+  return `${two ? '<div class="legend"><span><i style="background:#f5a83a"></i>수주액</span><span><i style="background:#1f9d63"></i>마진</span></div>' : ''}
     <div class="chart"><svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="월별 추이">${g}</svg></div>`;
 }
 
