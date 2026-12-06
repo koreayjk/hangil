@@ -63,6 +63,7 @@
         <button data-view="board">🗂 작업진행</button>
         <button data-view="analysis">📈 분석</button>
         <button data-view="money" data-fin>💰 매출·정산</button>
+        <button data-view="cash" data-fin>📅 자금 계획 <span class="cnt" id="overdueCnt" hidden title="입금 예정일이 지난 미수금"></span></button>
         <button data-view="acc" data-fin>📒 회계</button>
         <button data-view="fa" data-fin>📊 재무분석</button>
       </div>
@@ -70,6 +71,7 @@
         <div class="nav-sec">관리</div>
         <button data-view="clients">🏢 고객사</button>
         <button data-view="vendors">🤝 외주업체</button>
+        <button data-view="bank" data-fin>🏦 거래내역 올리기</button>
         <button data-view="import" data-fin>📥 엑셀 올리기</button>
         <button data-view="members" data-owner>👥 직원 <span class="cnt" id="pendingCnt" hidden></span></button>
         <button data-view="trash" data-owner>🗑 휴지통</button>
@@ -108,5 +110,7 @@
 <script src="extras.js"></script>
 <script src="accounting.js"></script>
 <script src="analysis.js"></script>
+<script src="autobook.js"></script>
+<script src="cashplan.js"></script>
 </body>
 </html>

@@ -14,8 +14,8 @@ const WORK_TYPES = ['SNS 운영', '광고 집행', '콘텐츠 제작', '영상 �
 const ROLE_LABEL = { owner: '대표', finance: '재무', staff: '직원' };
 const STATUS_LABEL = { pending: '승인 대기', approved: '승인', rejected: '거절' };
 const VIEWS = {
-  list: '📋 리스트', board: '🗂 작업진행', analysis: '📈 분석', money: '💰 매출·정산', acc: '📒 회계', fa: '📊 재무분석',
-  clients: '🏢 고객사', vendors: '🤝 외주업체', import: '📥 엑셀 올리기', members: '👥 직원', trash: '🗑 휴지통', settings: '⚙ 설정'
+  list: '📋 리스트', board: '🗂 작업진행', analysis: '📈 분석', money: '💰 매출·정산', cash: '📅 자금 계획', acc: '📒 회계', fa: '📊 재무분석',
+  clients: '🏢 고객사', vendors: '🤝 외주업체', bank: '🏦 거래내역 올리기', import: '📥 엑셀 올리기', members: '👥 직원', trash: '🗑 휴지통', settings: '⚙ 설정'
 };
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -28,7 +28,7 @@ let sb = null;
 const S = {
   user: null, member: null,
   members: [], clients: [], vendors: [], projects: [], trash: [], outs: [], refs: [],
-  fin: {}, ofin: {}, money: {}, pays: [], omoney: {}, opays: [], vacc: {}, accts: [], exps: [], bals: [], invs: [],
+  fin: {}, ofin: {}, money: {}, pays: [], omoney: {}, opays: [], vacc: {}, accts: [], exps: [], bals: [], invs: [], lines: [], plans: [],
   view: 'list',
   f: { q: '', client: '', manager: '', status: 'open', from: '', to: '' },
   cur: 'KRW', year: String(new Date().getFullYear()), period: 'year',
@@ -150,7 +150,7 @@ async function loadAll() {
   S.trash = projects.filter(p => p.deleted_at);
   const meRow = members.find(x => x.id === S.user.id); if (meRow) S.member = meRow;
   if (isFin()) {
-    const [fin, ofin, money, pays, omoney, opays, vacc, accts, exps, bals, invs] = await Promise.all([
+    const [fin, ofin, money, pays, omoney, opays, vacc, accts, exps, bals, invs, lines, plans] = await Promise.all([
       fetchAll('project_finance', [['project_id', true]]),
       fetchAll('outsourcing_finance', [['outsourcing_id', true]]),
       fetchAll('project_money', [['project_id', true]]),
@@ -164,11 +164,14 @@ async function loadAll() {
       // 📊 재무분석 표(07_financials.sql)가 아직 없으면 재무분석 화면만 안내
       fetchAll('fin_balances', [['as_of', true]]).then(r => { S.faOff = false; return r; }, () => { S.faOff = true; return []; }),
       // 🧾 세금계산서 표(08_tax_invoices.sql)가 아직 없으면 세금계산서 칸 · 기준만 숨김
-      fetchAll('tax_invoices', [['issued_on', true], ['id', true]]).then(r => { S.invOff = false; return r; }, () => { S.invOff = true; return []; })
+      fetchAll('tax_invoices', [['issued_on', true], ['id', true]]).then(r => { S.invOff = false; return r; }, () => { S.invOff = true; return []; }),
+      // 🏦 거래내역 · 📅 자금 계획 표(09_auto_records.sql)가 아직 없으면 그 화면만 안내
+      fetchAll('import_lines', [['id', true]]).then(r => { S.lineOff = false; return r; }, () => { S.lineOff = true; return []; }),
+      fetchAll('cash_plans', [['due_on', true], ['id', true]]).catch(() => [])
     ]);
-    Object.assign(S, { fin: by(fin, 'project_id'), ofin: by(ofin, 'outsourcing_id'), money: by(money, 'project_id'), pays, omoney: by(omoney, 'outsourcing_id'), opays, vacc: by(vacc, 'vendor_id'), accts, exps, bals, invs });
+    Object.assign(S, { fin: by(fin, 'project_id'), ofin: by(ofin, 'outsourcing_id'), money: by(money, 'project_id'), pays, omoney: by(omoney, 'outsourcing_id'), opays, vacc: by(vacc, 'vendor_id'), accts, exps, bals, invs, lines, plans });
   } else {
-    Object.assign(S, { fin: {}, ofin: {}, money: {}, pays: [], omoney: {}, opays: [], vacc: {}, accts: [], exps: [], bals: [], invs: [] });
+    Object.assign(S, { fin: {}, ofin: {}, money: {}, pays: [], omoney: {}, opays: [], vacc: {}, accts: [], exps: [], bals: [], invs: [], lines: [], plans: [] });
   }
   const curs = currencies();
   if (!curs.includes(S.cur)) S.cur = curs[0] || 'KRW';
@@ -267,9 +270,11 @@ function renderChrome() {
   $('#meRole').textContent = ROLE_LABEL[S.member.role] + ' · ' + S.user.email;
   const pend = S.members.filter(m => m.status === 'pending').length;
   $('#pendingCnt').hidden = !(isOwner() && pend); $('#pendingCnt').textContent = pend;
+  const od = overdueRecv().length;   // ⚠ 입금 예정일 지난 미수금 (cashplan.js)
+  $('#overdueCnt').hidden = !od; $('#overdueCnt').textContent = od;
 }
 function go(view, replace) {
-  if ((['money', 'import', 'acc', 'fa'].includes(view) && !isFin()) || (['members', 'trash', 'settings'].includes(view) && !isOwner())) view = 'list';
+  if ((['money', 'cash', 'bank', 'import', 'acc', 'fa'].includes(view) && !isFin()) || (['members', 'trash', 'settings'].includes(view) && !isOwner())) view = 'list';
   S.view = view;
   if (replace) history.replaceState(null, '', '#' + view); else history.pushState(null, '', '#' + view);
   renderChrome(); render();
@@ -278,7 +283,8 @@ function render() {
   $$('#nav [data-view]').forEach(b => b.classList.toggle('on', b.dataset.view === S.view));
   $('#viewTitle').textContent = VIEWS[S.view];
   const v = $('#view');
-  ({ list: renderList, board: renderBoard, analysis: renderAnalysis, money: renderMoney, clients: renderClients, vendors: renderVendors, members: renderMembers, trash: renderTrash, import: v => renderImport(v), settings: v => renderSettings(v), acc: v => renderAcc(v), fa: v => renderFa(v) })[S.view](v);
+  ({ list: renderList, board: renderBoard, analysis: renderAnalysis, money: renderMoney, clients: renderClients, vendors: renderVendors, members: renderMembers, trash: renderTrash, import: v => renderImport(v), settings: v => renderSettings(v), acc: v => renderAcc(v), fa: v => renderFa(v), cash: v => renderCash(v), bank: v => renderBank(v) })[S.view](v);
+  if (S.view === 'list' || S.view === 'money') addOverdueBanner(v);
 }
 
 /* ---------- 📋 리스트 ---------- */
@@ -664,7 +670,7 @@ function projectModal(pid, keepScroll, focus) {
         <div class="chips">
           <div class="chip">수주액<b>${fmtMoney(x.amount, cur)}</b></div>
           <div class="chip">입금 합계<b>${fmtMoney(x.paid, cur)}</b></div>
-          <div class="chip ${x.receivable > 0 ? 'warn' : 'good'}">미수금<b>${fmtMoney(x.receivable, cur)}</b></div>
+          <div class="chip ${x.receivable > 0 ? 'warn' : 'good'}">미수금<b>${fmtMoney(x.receivable, cur)}</b></div>${x.receivable > 0 && p.status !== '취소' ? (() => { const e = expectIn(p), late = e.date && e.date < today(); return `<div class="chip ${late ? 'bad' : ''}" id="dueChip">입금 예정<b>${dueText(e)}${late ? ` · ${daysBetween(e.date, today())}일 지남` : ''}</b></div>`; })() : ''}
           <div class="chip">외주비 합계<b>${fmtMoney(x.out_cost, cur)}</b></div>
           <div class="chip ${x.out_unpaid > 0 ? 'warn' : ''}">외주 미지급<b>${fmtMoney(x.out_unpaid, cur)}</b></div>
           <div class="chip ${x.margin < 0 ? 'bad' : 'good'}">마진 · 마진율<b>${fmtMoney(x.margin, cur)} · ${pct(x.margin_rate)}</b></div>${projExpChips(pid, cur)}
@@ -672,6 +678,7 @@ function projectModal(pid, keepScroll, focus) {
         <form class="row gap" id="amtForm">
           <label class="fld" style="flex:1 1 200px"><span>수주액 <span class="vat">부가세 별도</span></span><input name="amount" data-money data-vat inputmode="decimal" value="${x.amount ? Number(x.amount).toLocaleString('ko-KR') : ''}" placeholder="0"></label>
           <label class="fld" style="width:110px"><span>통화</span><select name="currency">${opts(CURRENCIES, cur)}</select></label>
+          <label class="fld" style="width:160px"><span>입금 예정일 <span class="dim">(남은 금액)</span></span><input type="date" name="pay_due" value="${esc((S.money[pid] || {}).pay_due || '')}"></label>
           <button class="btn" type="submit" style="align-self:flex-end">수주액 저장</button>
         </form>
         <table class="mini"><thead><tr><th>날짜</th><th>구분</th><th class="r">금액</th><th>방법</th><th>메모</th><th></th></tr></thead><tbody>
@@ -701,6 +708,7 @@ function projectModal(pid, keepScroll, focus) {
               <div class="chip">외주비<b>${fmtMoney(ox.cost, cur)}</b></div><div class="chip">지급<b>${fmtMoney(ox.paid, cur)}</b></div>
               <div class="chip ${ox.unpaid > 0 ? 'warn' : 'good'}">미지급<b>${fmtMoney(ox.unpaid, cur)}</b></div></div>
             <form class="row gap" data-costform="${o.id}"><label class="fld" style="flex:1 1 180px"><span>외주비 (${cur}) <span class="vat">부가세 별도</span></span><input name="cost" data-money data-vat inputmode="decimal" value="${ox.cost ? Number(ox.cost).toLocaleString('ko-KR') : ''}" placeholder="0"></label>
+              <label class="fld" style="width:160px"><span>지급 예정일 <span class="dim">(미지급)</span></span><input type="date" name="pay_due" value="${esc((S.omoney[o.id] || {}).pay_due || '')}"></label>
               <button class="btn sm" type="submit" style="align-self:flex-end">외주비 저장</button></form>
             ${op.length ? `<table class="mini"><tbody>${op.map(y => `<tr><td class="num">${esc(y.paid_on)}</td><td class="r num">${fmtMoney(y.amount, cur)}</td><td>${esc(y.method || '')}</td><td class="dim">${esc(y.memo || '')}</td>
               <td class="r"><button class="btn xs danger" type="button" data-delopay="${y.id}">삭제</button></td></tr>`).join('')}</tbody></table>` : ''}
@@ -799,7 +807,9 @@ function bindProjectModal(body, p, isNew, cur) {
   if (amtForm) amtForm.onsubmit = async e => {
     e.preventDefault();
     const f = formData(amtForm);
-    try { await run(sb.from('project_money').upsert({ project_id: pid, amount: parseNum(f.amount), currency: f.currency }), '수주액을 저장했습니다.'); } catch { return; }
+    const row = { project_id: pid, amount: parseNum(f.amount), currency: f.currency };
+    if (!S.lineOff) row.pay_due = nz(f.pay_due);   // 09 적용 전이면 예정일 칸 없음
+    try { await run(sb.from('project_money').upsert(row), '수주액을 저장했습니다.'); } catch { return; }
     refresh();
   };
   const payForm = $('#payForm', body);
@@ -839,7 +849,9 @@ function bindProjectModal(body, p, isNew, cur) {
   };
   $$('[data-costform]', body).forEach(fm => fm.onsubmit = async e => {
     e.preventDefault();
-    try { await run(sb.from('outsourcing_money').upsert({ outsourcing_id: Number(fm.dataset.costform), cost: parseNum(formData(fm).cost) }), '외주비를 저장했습니다.'); } catch { return; }
+    const f = formData(fm), row = { outsourcing_id: Number(fm.dataset.costform), cost: parseNum(f.cost) };
+    if (!S.lineOff) row.pay_due = nz(f.pay_due);
+    try { await run(sb.from('outsourcing_money').upsert(row), '외주비를 저장했습니다.'); } catch { return; }
     refresh();
   });
   $$('[data-opayform]', body).forEach(fm => fm.onsubmit = async e => {

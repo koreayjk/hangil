@@ -125,7 +125,7 @@ const HIST_COL = {
   title: '제목', client_id: '고객사', client_contact_name: '고객 담당자', client_contact_phone: '고객 연락처', work_type: '업무 유형', manager_id: '담당자',
   status: '상태', ordered_on: '수주일', start_date: '시작일', due_date: '마감일', done_on: '완료일', hold_reason: '보류·취소 사유', memo: '메모',
   amount: '금액', currency: '통화', kind: '구분', paid_on: '날짜', method: '방법', vendor_id: '외주업체', vendor_contact_name: '업체 담당자',
-  vendor_contact_phone: '업체 연락처', task: '업무 내용', cost: '외주비', url: '주소', file_name: '파일'
+  vendor_contact_phone: '업체 연락처', task: '업무 내용', cost: '외주비', url: '주소', file_name: '파일', pay_due: '입금·지급 예정일'
 };
 const HIST_HIDE = new Set(['project_id', 'outsourcing_id', 'deleted_at', 'deleted_by', 'file_path', 'file_size', 'mime']);
 function histSection(pid) {

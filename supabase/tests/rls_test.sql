@@ -15,6 +15,7 @@ begin;
 \i supabase/06_accounting.sql
 \i supabase/07_financials.sql
 \i supabase/08_tax_invoices.sql
+\i supabase/09_auto_records.sql
 
 -- 테스트 도우미 ------------------------------------------------
 create schema tst;
@@ -44,7 +45,7 @@ grant execute on all functions in schema tst to anon, authenticated;
 -- (로그인 계정 auth.users 는 건드리지 않음)
 truncate public.members, public.clients, public.vendors, public.vendor_accounts, public.projects,
   public.outsourcings, public.project_money, public.project_payments,
-  public.outsourcing_money, public.outsourcing_payments, public.project_refs, public.audit_log, public.expenses, public.fin_balances, public.tax_invoices;
+  public.outsourcing_money, public.outsourcing_payments, public.project_refs, public.audit_log, public.expenses, public.fin_balances, public.tax_invoices, public.import_lines, public.cash_plans;
 
 -- 사용자 준비 ---------------------------------------------------
 update public.app_config set owner_email = 'Boss@hangil.test' where id;
@@ -492,6 +493,73 @@ set local role anon;
 select set_config('request.jwt.claims', '', true);
 select tst.ok('비로그인: 세금계산서 차단', tst.fails('select * from public.tax_invoices')
   and tst.fails($q$insert into public.tax_invoices(project_id, amount) values (1, 1000)$q$));
+reset role;
+
+-- ============ 🏦 거래내역 올리기 · 📅 자금 계획 =============
+set local role authenticated;
+select tst.as_user('fin@hangil.test');
+insert into public.projects(title) values ('자동기록 테스트');
+insert into public.project_money(project_id, amount, pay_due) values ((select max(id) from public.projects where title = '자동기록 테스트'), 2000000, '2025-05-31');
+select tst.ok('재무: 입금 예정일 저장', (select pay_due = '2025-05-31' from public.project_money where project_id = (select max(id) from public.projects where title = '자동기록 테스트')));
+select tst.ok('재무: 거래내역 한 번에 기록 (입금 · 경비 · 세금계산서 · 건너뛰기)',
+  (public.apply_import_lines(jsonb_build_array(
+    jsonb_build_object('source','bank','fp','t-1','txn_on','2025-05-02','amount',1100000,'party','자동기록고객','action','payment','vat',true,
+      'project_id',(select max(id) from public.projects where title = '자동기록 테스트'),'kind','계약금','rec_amount',1000000),
+    jsonb_build_object('source','card','fp','t-2','txn_on','2025-05-03','amount',11000,'party','스타벅스','action','expense','vat',true,
+      'account_id',(select id from public.account_codes where name = '기타후생비'),'rec_amount',10000,'method','카드'),
+    jsonb_build_object('source','tax_sale','fp','t-3','txn_on','2025-05-04','amount',1000000,'party','자동기록고객','action','invoice',
+      'project_id',(select max(id) from public.projects where title = '자동기록 테스트'),'rec_amount',1000000),
+    jsonb_build_object('source','bank','fp','t-4','txn_on','2025-05-05','amount',-500000,'party','신한카드','action','skip')
+  ))->>'saved')::int = 4);
+select tst.ok('기록 결과: 입금 · 경비 · 세금계산서가 실제로 생기고 줄과 연결됨',
+  (select count(*) = 3 from public.import_lines where num_nonnulls(payment_id, expense_id, invoice_id) = 1)
+  and (select amount = 1000000 and method = '계좌이체' from public.project_payments where id = (select payment_id from public.import_lines where fp = 't-1'))
+  and (select payee = '스타벅스' and amount = 10000 from public.expenses where id = (select expense_id from public.import_lines where fp = 't-2')));
+select tst.ok('같은 줄을 다시 올리면 건너뜀 (중복 기록 없음)',
+  (public.apply_import_lines(jsonb_build_array(jsonb_build_object('source','bank','fp','t-1','txn_on','2025-05-02','amount',1100000,'action','payment',
+    'project_id',(select max(id) from public.projects where title = '자동기록 테스트'),'rec_amount',1000000)))->>'dup')::int = 1
+  and (select count(*) = 1 from public.project_payments where project_id = (select max(id) from public.projects where title = '자동기록 테스트')));
+select tst.ok('기존 기록과 연결 (link)',
+  (public.apply_import_lines(jsonb_build_array(jsonb_build_object('source','bank','fp','t-5','txn_on','2025-05-03','amount',-11000,'party','스타벅스','action','link',
+    'expense_id',(select expense_id from public.import_lines where fp = 't-2'))))->>'saved')::int = 1);
+select tst.ok('연결할 기록 없는 link 는 거절', tst.fails($q$select public.apply_import_lines('[{"source":"bank","fp":"t-6","txn_on":"2025-05-03","amount":1,"action":"link"}]')$q$));
+select tst.ok('중간에 하나라도 틀리면 전부 취소 (0원 입금)',
+  tst.fails($q$select public.apply_import_lines(jsonb_build_array(
+    jsonb_build_object('source','bank','fp','t-7','txn_on','2025-05-06','amount',1,'action','skip'),
+    jsonb_build_object('source','bank','fp','t-8','txn_on','2025-05-06','amount',1,'action','payment','project_id',(select max(id) from public.projects),'rec_amount',0)))$q$)
+  and not exists(select 1 from public.import_lines where fp = 't-7'));
+select tst.ok('건너뛰기 줄에 기록 연결 차단', tst.fails($q$update public.import_lines set payment_id = (select payment_id from public.import_lines where fp = 't-1') where fp = 't-4'$q$));
+select tst.ok('재무: 자동으로 만든 경비 삭제', tst.affected($q$delete from public.expenses where id = (select expense_id from public.import_lines where fp = 't-2')$q$) = 1);
+select tst.ok('기록을 지우면 처리 줄도 지워짐 (다시 올릴 수 있음)', not exists(select 1 from public.import_lines where fp in ('t-2', 't-5')));
+select tst.ok('재무: 건너뛴 줄 되살리기 (삭제)', tst.affected($q$delete from public.import_lines where fp = 't-4'$q$) = 1);
+select tst.ok('재무: 자금 계획 항목 추가 (매월 반복)', tst.affected($q$insert into public.cash_plans(due_on, dir, amount, memo, monthly) values ('2025-06-25','out',300000,'대출 이자',true)$q$) = 1);
+select tst.ok('재무: 0원 · 빈 메모 · 반복 끝이 시작보다 앞 차단',
+  tst.fails($q$insert into public.cash_plans(due_on, dir, amount, memo) values ('2025-06-25','out',0,'x')$q$)
+  and tst.fails($q$insert into public.cash_plans(due_on, dir, amount, memo) values ('2025-06-25','out',1,' ')$q$)
+  and tst.fails($q$insert into public.cash_plans(due_on, dir, amount, memo, until_on) values ('2025-06-25','out',1,'x','2025-01-01')$q$));
+select tst.ok('이력: 자금 계획 항목 기록 (금액 이력)', (select count(*) = 1 and bool_and(money) from public.audit_log where tbl = 'cash_plans'));
+reset role;
+
+set local role authenticated;
+select tst.as_user('staff@hangil.test');
+select tst.ok('직원: 거래내역 · 자금 계획 안 보임', tst.cnt('select * from public.import_lines') = 0 and tst.cnt('select * from public.cash_plans') = 0);
+select tst.ok('직원: 거래내역 줄 직접 넣기 차단', tst.fails($q$insert into public.import_lines(source, fp, txn_on, amount, action) values ('bank','x','2025-01-01',1,'skip')$q$));
+select tst.ok('직원: 거래내역 기록 함수 차단', tst.fails($q$select public.apply_import_lines('[{"source":"bank","fp":"s-1","txn_on":"2025-05-03","amount":1,"action":"skip"}]')$q$));
+select tst.ok('직원: 자금 계획 추가 차단', tst.fails($q$insert into public.cash_plans(due_on, dir, amount, memo) values ('2025-06-25','in',1,'x')$q$));
+select tst.ok('직원: 입금 예정일 못 봄', tst.cnt('select * from public.project_money') = 0);
+reset role;
+
+set local role authenticated;
+select tst.as_user('boss@hangil.test');
+select tst.ok('대표: 거래내역 · 자금 계획 보기 · 삭제', tst.cnt('select * from public.import_lines') = 2
+  and tst.affected($q$delete from public.cash_plans$q$) = 1);
+reset role;
+
+set local role anon;
+select set_config('request.jwt.claims', '', true);
+select tst.ok('비로그인: 거래내역 · 자금 계획 · 기록 함수 차단', tst.fails('select * from public.import_lines')
+  and tst.fails('select * from public.cash_plans')
+  and tst.fails($q$select public.apply_import_lines('[]')$q$));
 reset role;
 
 \echo '=== 모든 권한 테스트 통과 — ROLLBACK (DB 변경 없음) ==='
