@@ -475,7 +475,7 @@ function bkResultHTML() {
   const R = BK.last, b = R.by || {};
   return `<div class="panel bk-done"><h3>✅ 기록 완료 <span class="dim">${R.saved}건${R.dup ? ` · 이미 처리된 ${R.dup}건은 건너뜀` : ''}</span></h3>
     <div class="chips">${Object.entries(b).map(([k, n]) => `<div class="chip"><b>${n}건</b>${BK_ACT[k] || k}</div>`).join('')}</div>
-    <p class="note">입금 · 외주 지급은 💰 매출·정산과 프로젝트 상세에, 경비는 📒 회계에, 세금계산서는 프로젝트 상세 🧾 에 바로 반영되었습니다. 잘못 기록했으면 아래 "처리한 기록"에서 지울 수 있습니다.</p></div>`;
+    <p class="note">입금 · 외주 지급은 💰 돈 관리와 프로젝트 상세에, 경비는 📒 회계에, 세금계산서는 프로젝트 상세 🧾 에 바로 반영되었습니다. 잘못 기록했으면 아래 "처리한 기록"에서 지울 수 있습니다.</p></div>`;
 }
 function bkReviewHTML(n) {
   const f = BK.filter;

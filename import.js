@@ -243,7 +243,7 @@ function resultHTML() {
       ${R.filesFail.length ? `<div class="chip bad"><b>${R.filesFail.length}개</b>파일 실패</div>` : ''}
     </div>
     ${R.filesFail.length ? `<ul class="imp-msgs bad">${R.filesFail.map(x => `<li><b>${esc(x.name)}</b> ${esc(x.err)} — 프로젝트 상세의 📎 참고 자료에서 다시 올려 주세요.</li>`).join('')}</ul>` : ''}
-    <p class="note">미수금·외주 미지급·마진은 리스트와 💰 매출·정산에 바로 반영되었습니다.</p>
+    <p class="note">미수금·외주 미지급·마진은 리스트와 💰 돈 관리에 바로 반영되었습니다.</p>
     <div class="row gap" style="margin-top:12px"><button class="btn pri" type="button" data-impgo="list">📋 리스트에서 보기</button>
       <button class="btn" type="button" id="impAgain">다른 파일 올리기</button></div></div>`;
 }

@@ -458,3 +458,18 @@ tr.editing td{background:rgba(245,168,58,.08)}
 .bud-ed .x{width:24px;height:24px;font-size:.9rem}
 .rcpt-img{display:block;max-width:100%;max-height:70vh;margin:0 auto;border-radius:8px;border:1px solid var(--line)}
 #clmTbl td,#ctTbl td,#faTbl td{vertical-align:top}
+
+/* ---------- 메뉴 안의 탭 (💰 돈 관리 · 📒 회계) ---------- */
+.vtabs{display:flex;gap:4px;margin:-6px 0 16px;border-bottom:1px solid var(--line);overflow-x:auto;scrollbar-width:none}
+.vtabs::-webkit-scrollbar{display:none}
+.vtabs button{flex:0 0 auto;display:inline-flex;align-items:center;gap:6px;border:none;background:transparent;color:var(--muted);font-weight:700;font-size:.9rem;padding:10px 14px;border-bottom:3px solid transparent;margin-bottom:-1px;border-radius:8px 8px 0 0;white-space:nowrap}
+.vtabs button:hover{color:var(--ink);background:var(--soft)}
+.vtabs button.on{color:var(--ink);border-bottom-color:var(--acc)}
+.vtabs .cnt{margin-left:0}
+@media(max-width:820px){.vtabs{margin-top:0}.vtabs button{padding:9px 11px;font-size:.84rem}}
+/* 미수금 표 (예정일 지난 것 강조) */
+.recv-sum{padding:8px 12px;margin-bottom:10px;border-radius:10px;font-size:.86rem;border:1px solid rgba(217,51,74,.35);background:rgba(217,51,74,.06)}
+.recv-t tr.od td:first-child{color:var(--warn)} .recv-t tr.od.a3 td:first-child{color:var(--err)}
+.recv-t tr.od{background:rgba(217,51,74,.035)}
+.recv-t input[type=date]{font-size:.8rem;padding:4px 6px}
+.recv-t .pt .badge{font-size:.68rem;padding:1px 6px}

@@ -5,7 +5,8 @@
  *  · 지급 예정일: 외주별로 입력 (없으면 외주 마감일 + 30일로 추정) · 지난 미지급은 이번 주에 나간다고 봄
  *  · 매달 나가는 경비: 최근 3개월 중 2달 이상 기록된 회사 공통 경비(감가상각 등 현금 안 나가는 것 제외)의 평균
  *  · 시작 잔액: 🏦 거래내역 올리기의 통장 잔액 → 없으면 재무상태 잔액의 현금 → 직접 입력
- * 미수금 알림: 입금 예정일이 지난 미수금을 📋 리스트 · 💰 매출·정산 위와 메뉴 숫자로 알려 줌
+ * 미수금 알림: 입금 예정일이 지난 미수금을 📋 리스트 · 💰 돈 관리 위와 메뉴 숫자로 알려 줌
+ *   (미수금 표는 💰 돈 관리 › 받을 돈 · 줄 돈 한 곳에만 있음 — 예정일도 거기서 바꿈)
  * supabase/09_auto_records.sql 필요 (예정일 · 직접 넣는 예정). (autobook.js 다음에 불러옴)
  */
 'use strict';
@@ -151,24 +152,14 @@ function renderCash(v) {
     <div class="kpi good"><div class="l">${O.weeks}주 동안 들어올 돈</div><div class="n">${F(K.inn)}</div><div class="s">${K.items.filter(i => i.dir === 'in').length}건</div></div>
     <div class="kpi"><div class="l">${O.weeks}주 동안 나갈 돈</div><div class="n">${F(K.out)}</div><div class="s">${K.items.filter(i => i.dir === 'out').length}건</div></div>
     <div class="kpi ${lowLv}"><div class="l">가장 적을 때 잔액</div><div class="n">${F(K.low.bal)}</div><div class="s">${fmtDate(K.low.s)} ~ ${fmtDate(K.low.e)} 주 ${lvBadge(lowLv)}${K.fixed ? ` · 월 고정비 ${fmtShort(K.fixed)}` : ''}</div></div>
-    <div class="kpi ${od.length ? 'bad' : 'good'}"><div class="l">예정일 지난 미수금</div><div class="n">${F(sum(odKrw, r => r.x.receivable))}</div><div class="s">${od.length}건${od.length ? ` · 가장 오래된 것 ${od[0].days}일` : ''} · 부가세 별도</div></div>
+    <div class="kpi ${od.length ? 'bad' : 'good'}"><div class="l">예정일 지난 미수금</div><div class="n">${F(sum(odKrw, r => r.x.receivable))}</div><div class="s">${od.length}건${od.length ? ` · 가장 오래된 것 ${od[0].days}일 · <button class="lnk" type="button" data-gorecv>미수금 표 보기</button>` : ''} · 부가세 별도</div></div>
   </div>`;
   const tips = [];
   if (K.low.bal < 0) tips.push(`<b>${fmtDate(K.low.s)} 주</b>에 잔액이 <b class="neg">${F(K.low.bal)}</b>로 모자랍니다. 그 전에 받을 돈을 당겨 받거나 지급 날짜를 조정하세요.`);
   else if (K.fixed && K.low.bal < K.fixed) tips.push(`잔액이 가장 적을 때 월 고정비(${F(K.fixed)})보다 적습니다. 여유 자금이 빠듯합니다.`);
-  if (odKrw.length && !O.over) tips.push(`예정일이 지난 미수금 ${odKrw.length}건(${F(sum(odKrw, r => r.x.receivable))})은 언제 들어올지 몰라 계산에서 뺐습니다. 받을 날짜를 다시 정하면 그날로 들어갑니다.`);
+  if (odKrw.length && !O.over) tips.push(`예정일이 지난 미수금 ${odKrw.length}건(${F(sum(odKrw, r => r.x.receivable))})은 언제 들어올지 몰라 계산에서 뺐습니다. <button class="lnk" type="button" data-gorecv>💵 받을 돈 · 줄 돈</button>에서 받을 날짜를 다시 정하면 그날로 들어갑니다.`);
   if (K.noDate.length) tips.push(`예정일을 알 수 없는 ${K.noDate.length}건은 계산에서 뺐습니다 (아래 "예정일 없음").`);
   if (K.st.none) tips.push('시작 잔액이 없습니다. 🏦 거래내역 올리기로 통장 엑셀을 올리거나, 위에서 직접 입력해 주세요.');
-
-  const overPanel = od.length ? `<div class="panel cash-over" id="cashOver"><h3>⚠ 예정일 지난 미수금 <span class="dim">오래된 순 · 연락하고, 받을 날짜를 다시 정하세요</span></h3>
-    <div class="tblwrap"><table class="mini"><thead><tr><th class="r">지난 날</th><th>프로젝트 · 고객사</th><th>담당자</th><th class="r">미수금</th><th>입금 예정일</th><th></th></tr></thead><tbody>
-    ${od.map(r => `<tr class="a${r.days > 60 ? 3 : r.days > 30 ? 2 : 1}"><td class="r num"><b>${r.days}일</b></td>
-      <td class="pt click" data-pid="${r.p.id}"><b>${esc(r.p.title)}</b><span>${esc(clientName(r.p.client_id) || '고객사 미지정')}</span></td>
-      <td>${esc(r.p.client_contact_name || '')}${r.p.client_contact_phone ? `<br><a class="dim" href="tel:${esc(r.p.client_contact_phone)}">${esc(r.p.client_contact_phone)}</a>` : ''}</td>
-      <td class="r num warnc"><b>${fmtMoney(r.x.receivable, r.cur)}</b></td>
-      <td><input type="date" data-due-p="${r.p.id}" value="${esc((S.money[r.p.id] || {}).pay_due || '')}" aria-label="입금 예정일">${r.e.est ? `<br><span class="dim" style="font-size:.74rem">추정: ${esc(r.e.date)}</span>` : ''}</td>
-      <td class="r"><button class="btn xs" type="button" data-qpay="${r.p.id}">입금 기록</button></td></tr>`).join('')}
-    </tbody></table></div></div>` : '';
 
   const weekPanel = `<div class="panel"><h3>주별 잔액 <span class="dim">시작 잔액 + 들어올 돈 − 나갈 돈</span></h3>
     <div class="tblwrap"><table class="cash-wk"><thead><tr><th>주</th><th class="r">들어올 돈</th><th class="r">나갈 돈</th><th class="r">주말 잔액</th><th class="bar-h"></th></tr></thead><tbody>
@@ -216,7 +207,7 @@ function renderCash(v) {
     </tbody></table></div>` : ''}</div>`;
 
   v.innerHTML = head + cards + (tips.length ? `<div class="panel fa-find"><ul>${tips.map(x => `<li>⚠ ${x}</li>`).join('')}</ul></div>` : '')
-    + `<div class="stack">${overPanel}${weekPanel}${cal}${list}${S.lineOff ? `<div class="empty">${esc(NEED_09)}</div>` : add}</div>`;
+    + `<div class="stack">${weekPanel}${cal}${list}${S.lineOff ? `<div class="empty">${esc(NEED_09)}</div>` : add}</div>`;
   bindCash(v, K);
 }
 async function saveDue(table, key, id, val) {
@@ -232,7 +223,7 @@ function bindCash(v, K) {
   bindMoney(v);
   $('#cashStart', v).onsubmit = e => { e.preventDefault(); const n = parseNum(e.target.amt.value); S.cash.start = e.target.amt.value.trim() ? n : null; S.cash.editStart = false; renderCash(v); };
   $$('[data-pid]', v).forEach(el => el.onclick = e => { if (e.target.closest('input,button,a')) return; projectModal(Number(el.dataset.pid)); });
-  $$('[data-qpay]', v).forEach(b => b.onclick = () => projectModal(Number(b.dataset.qpay), false, 'pay'));
+  $$('[data-gorecv]', v).forEach(b => b.onclick = goRecv);
   $$('[data-due-p]', v).forEach(i => i.onchange = () => saveDue('project_money', 'project_id', Number(i.dataset.dueP), i.value));
   $$('[data-due-o]', v).forEach(i => i.onchange = () => saveDue('outsourcing_money', 'outsourcing_id', Number(i.dataset.dueO), i.value));
   $$('[data-delplan]', v).forEach(b => b.onclick = async () => {
@@ -263,7 +254,7 @@ function exportCash(K) {
     ['지난 미수금', od, { numCols: [5], widths: [8, 28, 18, 10, 14, 16, 6, 14] }]], `한길_자금계획_${today()}.xlsx`);
 }
 
-/* ---------- ⚠ 미수금 알림 (📋 리스트 · 💰 매출·정산 위) ---------- */
+/* ---------- ⚠ 미수금 알림 (📋 리스트 · 💰 돈 관리 위) ---------- */
 function overdueBanner() {
   if (!isFin()) return '';
   const t = today(), od = overdueRecv(), soon = recvList().filter(r => r.e.date && r.e.date >= t && r.e.date <= addDays(t, 7));
@@ -272,10 +263,15 @@ function overdueBanner() {
   return `<div class="alert-bar ${od.length ? 'bad' : 'soon'}" id="odBar">
     ${od.length ? `<span>⚠ <b>입금 예정일이 지난 미수금 ${od.length}건 · ${fmtMoney(krw(od))}</b> <span class="dim">가장 오래된 것 ${od[0].days}일 · ${esc(od[0].p.title)}</span></span>` : ''}
     ${soon.length ? `<span>📅 7일 안에 들어올 예정 ${soon.length}건 · ${fmtMoney(krw(soon))}</span>` : ''}
-    <button class="btn xs" type="button" data-gocash>📅 자금 계획에서 보기</button></div>`;
+    <button class="btn xs" type="button" data-gorecv>💵 미수금 표 보기</button></div>`;
 }
 function addOverdueBanner(v) {
   const h = overdueBanner(); if (!h) return;
   v.insertAdjacentHTML('afterbegin', h);
-  $('[data-gocash]', v).onclick = () => { go('cash'); const el = $('#cashOver'); if (el) el.scrollIntoView({ block: 'start' }); };
+  $('[data-gorecv]', v).onclick = goRecv;
+}
+// 💰 돈 관리 › 받을 돈 · 줄 돈의 미수금 표로 (예정일 지난 것이 맨 위)
+function goRecv() {
+  if (S.view !== 'money') go('money');
+  const el = $('#recvPanel'); if (el) el.scrollIntoView({ block: 'start' });
 }

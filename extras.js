@@ -62,17 +62,17 @@ function exportList() {
   }]], `한길_프로젝트_${today()}.xlsx`);
 }
 
-// 💰 매출·정산: 화면에 보이는 연도·통화 기준 (renderMoney 가 S.mx 에 계산 결과를 남김)
+// 💰 돈 관리 › 받을 돈 · 줄 돈: 화면에 보이는 연도·통화 기준 (renderMoney 가 S.mx 에 계산 결과를 남김)
 function exportMoney() {
   const m = S.mx; if (!m) return;
   const t = today(), pc = r => r.amount ? Math.round((r.margin / r.amount) * 1000) / 10 : '';
   const sum1 = [['항목', '값'], ['연도', `${m.year}년`], ['통화', m.cur], ['수주 건수', m.yl.length], ['수주액', m.yAmount], ['입금 (환불 차감)', m.yIn],
     ['외주비', m.yCost], ['외주 지급', m.yOut], ['마진', m.yAmount - m.yCost], ['마진율(%)', m.yAmount ? Math.round((m.yAmount - m.yCost) / m.yAmount * 1000) / 10 : ''],
     ['미수금 (전체 기간)', m.recvSum], ['외주 미지급 (전체 기간)', m.unpaidSum], ['내려받은 날', t], ['기준', '수주·외주비·마진 = 수주일 기준 / 입금·지급 = 실제 날짜 기준 / 취소 건 제외']];
-  const recv = [['경과일', '수주일', '프로젝트', '고객사', '고객 담당자', '연락처', '상태', '수주액', '입금', '미수금', '최근 입금일'],
-    ...m.recv.map(({ p, x }) => [daysBetween(p.ordered_on, t), p.ordered_on, p.title, clientName(p.client_id), p.client_contact_name || '', p.client_contact_phone || '', p.status,
-      Number(x.amount), Number(x.paid), Number(x.receivable), x.last_paid_on || '']),
-    ['합계', '', '', '', '', '', '', '', '', m.recvSum, '']];
+  const recv = [['경과일', '수주일', '프로젝트', '고객사', '고객 담당자', '연락처', '상태', '수주액', '입금', '미수금', '최근 입금일', '입금 예정일', '예정일 지난 날'],
+    ...m.recv.map(({ p, x, e, dd }) => [daysBetween(p.ordered_on, t), p.ordered_on, p.title, clientName(p.client_id), p.client_contact_name || '', p.client_contact_phone || '', p.status,
+      Number(x.amount), Number(x.paid), Number(x.receivable), x.last_paid_on || '', e ? dueText(e) : '', dd != null && dd < 0 ? -dd : '']),
+    ['합계', '', '', '', '', '', '', '', '', m.recvSum, '', '', '']];
   const unpaid = [['경과일', '외주 등록일', '외주업체', '업체 담당자', '연락처', '프로젝트', '고객사', '업무 내용', '외주비', '지급', '미지급', '정산 계좌 메모'],
     ...m.unpaid.map(({ o, p, x }) => [daysBetween(o.created_at.slice(0, 10), t), o.created_at.slice(0, 10), vendorName(o.vendor_id), o.vendor_contact_name || '', o.vendor_contact_phone || '',
       p.title, clientName(p.client_id), o.task || '', Number(x.cost), Number(x.paid), Number(x.unpaid), (S.vacc[o.vendor_id] || {}).bank_memo || '']),
@@ -82,7 +82,7 @@ function exportMoney() {
     ['합계', sum(m.mrows, r => r.n), m.yAmount, m.yIn, m.yCost, m.yOut, m.yAmount - m.yCost, pc({ amount: m.yAmount, margin: m.yAmount - m.yCost })]];
   saveBook([
     ['요약', sum1, { numCols: [1], widths: [24, 60] }],
-    ['미수금', recv, { numCols: [7, 8, 9], widths: [8, 11, 30, 18, 12, 15, 7, 13, 13, 13, 11] }],
+    ['미수금', recv, { numCols: [7, 8, 9], widths: [8, 11, 30, 18, 12, 15, 7, 13, 13, 13, 11, 14, 10] }],
     ['외주 미지급', unpaid, { numCols: [8, 9, 10], widths: [8, 11, 18, 12, 15, 28, 18, 26, 13, 13, 13, 30] }],
     ['월별', months, { numCols: [2, 3, 4, 5, 6], pctCols: [7], widths: [7, 8, 14, 14, 14, 14, 14, 9] }]
   ], `한길_매출정산_${m.year}_${m.cur}_${t}.xlsx`);

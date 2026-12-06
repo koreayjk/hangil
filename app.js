@@ -14,9 +14,15 @@ const WORK_TYPES = ['SNS 운영', '광고 집행', '콘텐츠 제작', '영상 �
 const ROLE_LABEL = { owner: '대표', finance: '재무', staff: '직원' };
 const STATUS_LABEL = { pending: '승인 대기', approved: '승인', rejected: '거절' };
 const VIEWS = {
-  list: '📋 리스트', board: '🗂 작업진행', analysis: '📈 분석', money: '💰 매출·정산', cash: '📅 자금 계획', contracts: '📑 계약', claims: '🧾 경비 청구', acc: '📒 회계', budget: '🎯 예산 대비 실적', fa: '📊 재무분석', assets: '🏗 고정자산',
+  list: '📋 리스트', board: '🗂 작업진행', analysis: '📈 분석', money: '💰 돈 관리', cash: '📅 자금 계획', contracts: '📑 계약', claims: '🧾 경비 청구', acc: '📒 회계', budget: '🎯 예산 대비 실적', fa: '📊 재무분석', assets: '🏗 고정자산',
   clients: '🏢 고객사', vendors: '🤝 외주업체', bank: '🏦 거래내역 올리기', import: '📥 엑셀 올리기', members: '👥 직원', trash: '🗑 휴지통', settings: '⚙ 설정'
 };
+// 메뉴 하나 안의 탭: 메뉴에는 첫 화면만 보이고, 위쪽 탭으로 오갑니다 (#cash · #budget · #assets 주소도 그대로 열림)
+const TABS = {
+  money: [['money', '💵 받을 돈 · 줄 돈'], ['cash', '📅 앞으로 (자금 계획)']],
+  acc: [['acc', '📒 장부'], ['budget', '🎯 예산 대비 실적'], ['assets', '🏗 고정자산']]
+};
+const TAB_OF = Object.fromEntries(Object.entries(TABS).flatMap(([g, ts]) => ts.map(([k]) => [k, g])));
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -293,11 +299,16 @@ function go(view, replace) {
   renderChrome(); render();
 }
 function render() {
-  $$('#nav [data-view]').forEach(b => b.classList.toggle('on', b.dataset.view === S.view));
-  $('#viewTitle').textContent = VIEWS[S.view];
+  const grp = TAB_OF[S.view] || S.view, tabs = TABS[grp];
+  $$('#nav [data-view]').forEach(b => b.classList.toggle('on', b.dataset.view === grp));
+  $('#viewTitle').textContent = VIEWS[grp];
+  const tb = $('#vtabs'), od = overdueRecv().length;
+  tb.hidden = !tabs;
+  tb.innerHTML = tabs ? tabs.map(([k, l]) => `<button type="button" role="tab" data-tab="${k}" aria-selected="${k === S.view}" class="${k === S.view ? 'on' : ''}">${l}${k === 'money' && od ? ` <span class="cnt" title="입금 예정일이 지난 미수금">${od}</span>` : ''}</button>`).join('') : '';
+  $$('[data-tab]', tb).forEach(b => b.onclick = () => { if (b.dataset.tab !== S.view) go(b.dataset.tab); });
   const v = $('#view');
   ({ list: renderList, board: renderBoard, analysis: renderAnalysis, money: renderMoney, clients: renderClients, vendors: renderVendors, members: renderMembers, trash: renderTrash, import: v => renderImport(v), settings: v => renderSettings(v), acc: v => renderAcc(v), fa: v => renderFa(v), cash: v => renderCash(v), bank: v => renderBank(v), budget: v => renderBudget(v), assets: v => renderAssets(v), contracts: v => renderContracts(v), claims: v => renderClaims(v) })[S.view](v);
-  if (S.view === 'list' || S.view === 'money') addOverdueBanner(v);
+  if (S.view === 'list') addOverdueBanner(v);   // 💰 돈 관리에서는 미수금 표 맨 위에 같은 내용이 있음
 }
 
 /* ---------- 📋 리스트 ---------- */
@@ -573,7 +584,11 @@ function renderMoney(v) {
   const yAmount = sum(yl, p => finOf(p.id).amount), yCost = sum(yl, p => finOf(p.id).out_cost);
   const yIn = sum(pays.filter(x => x.paid_on.startsWith(S.year)), signed), yOut = sum(opays.filter(x => x.paid_on.startsWith(S.year)), x => x.amount);
   // 전체 미수 · 미지급 (기간 무관)
-  const recv = live.map(p => ({ p, x: finOf(p.id) })).filter(r => r.x.receivable > 0).sort((a, b) => a.p.ordered_on.localeCompare(b.p.ordered_on) || a.p.id - b.p.id);
+  // 미수금: 입금 예정일 기준 — 지난 것(오래된 순) → 다가오는 것(가까운 순) → 예정일 없음 (📅 자금 계획과 같은 예정일)
+  const recv = live.map(p => ({ p, x: finOf(p.id), e: expectIn(p) })).filter(r => r.x.receivable > 0)
+    .map(r => ({ ...r, dd: r.e.date ? daysBetween(t, r.e.date) : null }))
+    .sort((a, b) => (a.dd == null) - (b.dd == null) || (a.dd ?? 0) - (b.dd ?? 0) || a.p.ordered_on.localeCompare(b.p.ordered_on) || a.p.id - b.p.id);
+  const recvOver = recv.filter(r => r.dd != null && r.dd < 0);
   const unpaid = S.outs.map(o => ({ o, p: pmap[o.project_id], x: S.ofin[o.id] || { cost: 0, paid: 0, unpaid: 0 } }))
     .filter(r => r.p && projCur(r.p.id) === cur && Number(r.x.unpaid) > 0)
     .sort((a, b) => a.o.created_at.localeCompare(b.o.created_at));
@@ -604,17 +619,17 @@ function renderMoney(v) {
     <div class="kpi ${unpaidSum ? 'warn' : ''}"><div class="l">외주 미지급 (전체)</div><div class="n">${F(unpaidSum)}</div><div class="s">${unpaid.length}건</div></div>
   </div>
   <div class="stack">
-    <div class="panel"><h3>미수금 <span class="dim">오래된 순 · 경과일 = 수주일부터</span></h3>
-      ${recv.length ? `<div class="tblwrap"><table><thead><tr><th>경과</th><th>프로젝트 · 고객사</th><th>고객 담당자</th><th>상태</th><th class="r">수주액</th><th class="r">입금</th><th class="r">미수금</th><th>최근 입금</th><th></th></tr></thead><tbody>
-      ${recv.map(({ p, x }) => { const d = daysBetween(p.ordered_on, t); return `<tr class="click" data-pid="${p.id}">
-        <td class="num ${d > 60 ? 'neg' : d > 30 ? 'warnc' : ''}"><b>${d}일</b><br><span class="dim">${fmtDate(p.ordered_on)}</span></td>
-        <td class="pt"><b>${esc(p.title)}</b><span>${esc(clientName(p.client_id) || '고객사 미지정')}</span></td>
-        <td>${esc(p.client_contact_name || '')}${p.client_contact_phone ? `<br><span class="dim">${esc(p.client_contact_phone)}</span>` : ''}</td>
-        <td><span class="badge st-${esc(p.status)}">${esc(p.status)}</span></td>
-        <td class="r num">${F(x.amount)}</td><td class="r num">${F(x.paid)}</td><td class="r num warnc"><b>${F(x.receivable)}</b></td>
-        <td class="num dim">${x.last_paid_on ? fmtDate(x.last_paid_on) : '없음'}</td>
+    <div class="panel recv-t" id="recvPanel"><h3>미수금 <span class="dim">입금 예정일 지난 것부터 · 예정일을 바꾸면 바로 저장되고 📅 자금 계획에 반영됩니다</span></h3>
+      ${recvOver.length ? `<div class="recv-sum">⚠ 예정일 지난 미수금 <b>${recvOver.length}건 · ${F(sum(recvOver, r => r.x.receivable))}</b> — 연락하고, 받을 날짜를 다시 정하세요</div>` : ''}
+      ${recv.length ? `<div class="tblwrap"><table><thead><tr><th>입금 예정</th><th>프로젝트 · 고객사</th><th>고객 담당자</th><th class="r">수주액</th><th class="r">입금</th><th class="r">미수금</th><th>예정일 바꾸기</th><th></th></tr></thead><tbody>
+      ${recv.map(({ p, x, e, dd }) => { const od = dd != null && dd < 0, d0 = daysBetween(p.ordered_on, t); return `<tr class="click ${od ? 'od a' + (-dd > 60 ? 3 : -dd > 30 ? 2 : 1) : ''}" data-pid="${p.id}">
+        <td class="num">${dd == null ? '<span class="dim">예정일 없음</span>' : od ? `<b>${-dd}일 지남</b>` : dd === 0 ? '<b class="warnc">오늘</b>' : dd <= 7 ? `<b>D-${dd}</b>` : `D-${dd}`}<br><span class="dim">${e.date ? fmtDate(e.date) + (e.est ? ' 추정' : '') : ''}</span></td>
+        <td class="pt"><b>${esc(p.title)}</b><span>${esc(clientName(p.client_id) || '고객사 미지정')} · <span class="badge st-${esc(p.status)}">${esc(p.status)}</span> · 수주 ${d0}일 전</span></td>
+        <td>${esc(p.client_contact_name || '')}${p.client_contact_phone ? `<br><a class="dim" href="tel:${esc(p.client_contact_phone)}">${esc(p.client_contact_phone)}</a>` : ''}</td>
+        <td class="r num">${F(x.amount)}</td><td class="r num">${F(x.paid)}${x.last_paid_on ? `<br><span class="dim">${fmtDate(x.last_paid_on)}</span>` : ''}</td><td class="r num warnc"><b>${F(x.receivable)}</b></td>
+        <td><input type="date" data-due-p="${p.id}" value="${esc((S.money[p.id] || {}).pay_due || '')}" aria-label="입금 예정일"></td>
         <td><button class="btn xs" data-quickpay="${p.id}">입금 기록</button></td></tr>`; }).join('')}
-      </tbody><tfoot><tr><td colspan="6">합계 ${recv.length}건</td><td class="r num">${F(recvSum)}</td><td colspan="2"></td></tr></tfoot></table></div>` : '<div class="empty">미수금이 없습니다. 👍</div>'}
+      </tbody><tfoot><tr><td colspan="5">합계 ${recv.length}건</td><td class="r num">${F(recvSum)}</td><td colspan="2"></td></tr></tfoot></table></div>` : '<div class="empty">미수금이 없습니다. 👍</div>'}
     </div>
     <div class="panel"><h3>외주 미지급 <span class="dim">오래된 순 · 경과일 = 외주 등록일부터</span></h3>
       ${unpaid.length ? `<div class="tblwrap"><table><thead><tr><th>경과</th><th>외주업체 · 담당자</th><th>프로젝트</th><th>업무 내용</th><th class="r">외주비</th><th class="r">지급</th><th class="r">미지급</th><th></th></tr></thead><tbody>
@@ -639,7 +654,8 @@ function renderMoney(v) {
   $('[data-year]', v).onchange = e => { S.year = e.target.value; renderMoney(v); };
   bindCur(v, renderMoney);
   $('[data-xls=money]', v).onclick = exportMoney;
-  $$('tr[data-pid]', v).forEach(tr => tr.onclick = e => { if (e.target.closest('button')) return; projectModal(Number(tr.dataset.pid)); });
+  $$('tr[data-pid]', v).forEach(tr => tr.onclick = e => { if (e.target.closest('button,input,a')) return; projectModal(Number(tr.dataset.pid)); });
+  $$('[data-due-p]', v).forEach(i => i.onchange = () => saveDue('project_money', 'project_id', Number(i.dataset.dueP), i.value));   // cashplan.js
   $$('[data-quickpay]', v).forEach(b => b.onclick = () => projectModal(Number(b.dataset.quickpay), false, 'pay'));
   $$('[data-quickopay]', v).forEach(b => b.onclick = () => { const o = S.outs.find(x => x.id === Number(b.dataset.quickopay)); projectModal(o.project_id, false, 'opay-' + o.id); });
 }
