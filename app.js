@@ -312,8 +312,8 @@ function render() {
 }
 
 /* ---------- 📋 리스트 ---------- */
-function filtered() {
-  const f = S.f, q = f.q.trim().toLowerCase();
+function filtered(f = S.f) {
+  const q = f.q.trim().toLowerCase();
   return S.projects.filter(p => {
     if (f.client && String(p.client_id) !== f.client) return false;
     if (f.manager === '_none' ? p.manager_id : (f.manager && p.manager_id !== f.manager)) return false;
@@ -331,6 +331,9 @@ function filtered() {
 }
 function renderList(v) {
   const f = S.f, fin = isFin(), rows = filtered();
+  // 기본 필터(진행 중)에 가려진 완료 · 취소 건 — 엑셀로 올린 지난 프로젝트가 안 보인다고 느끼지 않게 알려 줌
+  const hid = f.status === 'open' ? filtered({ ...f, status: '' }).length - rows.length : 0;
+  const hidMsg = hid ? `<div class="list-hid"><span>완료 · 취소된 프로젝트 <b>${hid}건</b>은 숨겨져 있습니다 (상태: 진행 중)</span><button class="btn xs" type="button" data-showall>모두 보기</button></div>` : '';
   v.innerHTML = `
   <div class="filters">
     <input class="q" type="search" placeholder="검색: 프로젝트·고객사·담당자·외주업체" value="${esc(f.q)}" data-f="q" aria-label="검색">
@@ -342,6 +345,7 @@ function renderList(v) {
     <button class="btn sm xls" type="button" data-xls="list" title="지금 보이는 프로젝트를 엑셀로 내려받기">⬇ 엑셀</button>
   </div>
   ${fin ? listSummary(rows) : ''}
+  ${hidMsg}
   <div class="tblwrap"><table>
     <thead><tr><th>수주일</th><th>프로젝트 · 고객사</th><th>업무 유형</th><th>담당자</th><th>상태</th><th>마감</th>
       ${fin ? '<th class="r">수주액</th><th class="r">미수금</th><th class="r">외주 미지급</th><th class="r">마진</th>' : '<th>외주</th>'}</tr></thead>
@@ -370,6 +374,7 @@ function renderList(v) {
   }));
   $('[data-xls=list]', v).onclick = exportList;
   const r = $('[data-reset]', v); if (r) r.onclick = () => { S.f = { q: '', client: '', manager: '', status: 'open', from: '', to: '' }; renderList(v); };
+  const sa = $('[data-showall]', v); if (sa) sa.onclick = () => { S.f.status = ''; renderList(v); };
   $$('tr[data-pid]', v).forEach(tr => tr.onclick = () => projectModal(Number(tr.dataset.pid)));
 }
 // 검색어 입력 중에는 입력칸 포커스를 유지하려고 표 부분만 다시 그림

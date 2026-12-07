@@ -473,3 +473,4 @@ tr.editing td{background:rgba(245,168,58,.08)}
 .recv-t tr.od{background:rgba(217,51,74,.035)}
 .recv-t input[type=date]{font-size:.8rem;padding:4px 6px}
 .recv-t .pt .badge{font-size:.68rem;padding:1px 6px}
+.list-hid{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:8px 12px;margin-bottom:10px;border-radius:10px;font-size:.84rem;color:var(--ink2);background:var(--panel2);border:1px solid var(--line)}
